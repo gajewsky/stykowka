@@ -295,7 +295,11 @@ class ImmichClient:
 
     def tag_assets(self, tag_id: str, asset_ids: list[str]) -> None:
         if asset_ids:
-            self._request("PUT", f"/api/tags/{tag_id}/assets", {"ids": asset_ids})
+            try:
+                self._request("PUT", f"/api/tags/{tag_id}/assets", {"ids": asset_ids})
+            except urllib.error.HTTPError:
+                # Immich may already have attached tags from XMP dc:subject during upload.
+                pass
 
     def run_storage_migration(self) -> None:
         self._request("PUT", "/api/jobs/storageTemplateMigration", {"command": "start", "force": False})
