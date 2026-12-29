@@ -3,9 +3,9 @@ requires = ["setuptools>=68"]
 build-backend = "setuptools.build_meta"
 
 [project]
-name = "photo-archive"
-version = "0.1.0"
-description = "High-throughput flatbed photo scanning factory with auto-split, deskew, back-side pairing, and AI-ready batch structure."
+name = "stykowka"
+version = "0.2.0"
+description = "Stykówka — taśma produkcyjna do masowego skanowania starych odbitek z auto-cięciem, prostowaniem, parowaniem rewersów i bazą pod AI."
 requires-python = ">=3.12"
 dependencies = [
   "fastapi>=0.115",
@@ -19,8 +19,8 @@ dependencies = [
 ]
 
 [project.scripts]
-photo-archive = "photo_archive.__main__:main"
+stykowka = "stykowka.__main__:main"
 
 [tool.setuptools.packages.find]
 where = ["src"]
-include = ["photo_archive*"]
+include = ["stykowka*"]

@@ -12,9 +12,9 @@ from fastapi.responses import FileResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
-from photo_archive.config import Settings, get_settings
-from photo_archive.db import FactoryDB
-from photo_archive.pipeline import FactoryEngine
+from stykowka.config import Settings, get_settings
+from stykowka.db import FactoryDB
+from stykowka.pipeline import FactoryEngine
 
 STATIC_DIR = Path(__file__).parent / "static"
 
@@ -76,7 +76,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     db = FactoryDB(cfg.db_path)
     engine = FactoryEngine(cfg, db)
 
-    app = FastAPI(title="Photo Archive — Fabryka Skanowania", version="0.1.0")
+    app = FastAPI(title="Stykówka — Fabryka Skanowania Zdjęć", version="0.2.0")
     app.state.engine = engine
 
     @app.get("/api/status")
@@ -159,6 +159,13 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     def redetect_sheet(sheet_id: str, body: RedetectIn) -> dict[str, Any]:
         try:
             return engine.redetect_sheet(sheet_id, trim_margins=body.trim_margins)
+        except KeyError as exc:
+            raise HTTPException(status_code=404, detail=str(exc)) from exc
+
+    @app.post("/api/sheets/{sheet_id}/rotate-all")
+    def rotate_all_sheet(sheet_id: str, delta: int = Query(default=1)) -> dict[str, Any]:
+        try:
+            return engine.rotate_all_photos(sheet_id, delta_turns=delta)
         except KeyError as exc:
             raise HTTPException(status_code=404, detail=str(exc)) from exc
 

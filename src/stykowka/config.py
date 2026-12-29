@@ -17,7 +17,7 @@ class Settings(BaseSettings):
     device_name: str = ""
 
     model_config = SettingsConfigDict(
-        env_prefix="PHOTO_ARCHIVE_",
+        env_prefix="STYKOWKA_",
         env_file=".env",
         extra="ignore",
     )

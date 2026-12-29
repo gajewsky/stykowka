@@ -1,18 +1,20 @@
-# Photo Archive — Fabryka Skanowania Zdjęć
+# Stykówka — Ciemnia Skanowania Zdjęć
 
 Lekka, ultraszybka taśma produkcyjna do masowego skanowania starych zdjęć rodzinnych na płaskim skanerze SANE (**Epson Perfection V39II** + czarny brystol pod pokrywą):
 
-- **Zero klikania:** `Spacja` = skan awersu (`600 DPI`), `R` = skan rewersu (`300 DPI`) + automatyczne parowanie z awersem + sygnał dźwiękowy *ding* po zakończeniu.
-- **Działa w sieci LAN:** sterujesz z laptopa (`http://localhost:8080`) albo telefonu/tabletu położonego przy albumie.
-- **Maksymalna jakość JPG:** przechwytywanie bezstratne przez `scanimage --format=tiff`, bezpośrednie wycinanie z bufora RGB z interpolacją Lanczos4 i zapis jako **JPG 4:4:4 (`subsampling=0`, jakość 98%)** bez podwójnej kompresji.
-- **Niezmienne ID i kontekst wsadów:** `data/batches/B001_<nazwa>/{batch.yaml,01_raw_sheets/,02_photos/}` + `data/factory.db` (SQLite) — gotowa baza pod etap AI (OCR rewersów, lokalizacje, datowanie, grupowanie wydarzeń, `.xmp`).
+- **Rytm taśmy:** `Spacja` = skan awersu (`600 DPI`), `R` = skan rewersu (`300 DPI`) + automatyczne parowanie z awersem + sygnał dźwiękowy *ding*.
+- **Działa w sieci LAN:** sterujesz z laptopa (`http://localhost:8080`) albo z telefonu/tabletu położonego przy albumie.
+- **Maksymalna jakość JPG:** przechwytywanie bezstratne przez `scanimage --format=tiff`, bezpośrednie wycinanie i prostowanie Lanczos4 prosto z bufora RGB i zapis jako **JPG 4:4:4 (`subsampling=0`, jakość 98%)** bez podwójnej kompresji.
+- **Stół podświetlany (Analog Lightbox):** szybki podgląd wyciętych kadrów, pełnoekranowa lupka, obrót 90° pojedynczo lub dla całego arkusza jednym kliknięciem oraz interaktywny edytor ramek na Canvasie.
+- **Gotowe pod AI:** niezmienne ID (`B001_S001_P01.jpg`), kontekst wsadów w `batch.yaml`, sparowane rewersy `*_back.jpg` i baza SQLite `data/factory.db`.
 
 ## Uruchomienie
 
 ```bash
+cd ~/Projects/stykowka
 uv venv --python 3.12 .venv
 uv pip install --python .venv/bin/python -e .
-.venv/bin/photo-archive
+.venv/bin/stykowka
 ```
 
 ## Licencja i uznanie autorstwa

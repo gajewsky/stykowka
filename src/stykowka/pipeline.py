@@ -14,9 +14,9 @@ import numpy as np
 import yaml
 from PIL import Image
 
-from photo_archive.config import Settings
-from photo_archive.db import FactoryDB, now_iso
-from photo_archive.detector import (
+from stykowka.config import Settings
+from stykowka.db import FactoryDB, now_iso
+from stykowka.detector import (
     DetectedRegion,
     DetectorConfig,
     OpenCvPhotoDetector,
@@ -24,7 +24,7 @@ from photo_archive.detector import (
     resize_max_edge,
     upright_crop,
 )
-from photo_archive.scanner import SaneScanner, ScannerDevice, ScannerError
+from stykowka.scanner import SaneScanner, ScannerDevice, ScannerError
 
 logger = logging.getLogger(__name__)
 
@@ -677,6 +677,48 @@ class FactoryEngine:
                     "updated_at": created,
                 }
             )
+        return self.get_sheet_detail(sheet_id)
+
+    def rotate_all_photos(self, sheet_id: str, delta_turns: int = 1) -> dict[str, Any]:
+        sheet = self.db.get_sheet(sheet_id)
+        if sheet is None:
+            raise KeyError(f"Nie znaleziono arkusza {sheet_id}")
+        photos = self.db.list_photos_for_sheet(sheet_id)
+        if not photos:
+            return self.get_sheet_detail(sheet_id)
+        rgb = load_rgb(self.settings.data_dir / sheet["front_path"])
+
+        def work(photo: dict[str, Any]) -> None:
+            new_turns = (photo["quarter_turns"] + delta_turns) % 4
+            updated = self.db.update_photo_geometry(
+                photo["id"],
+                center_x=photo["center_x"],
+                center_y=photo["center_y"],
+                width=photo["width"],
+                height=photo["height"],
+                angle_deg=photo["angle_deg"],
+                quarter_turns=new_turns,
+            )
+            assert updated is not None
+            cropped = upright_crop(
+                rgb,
+                updated["center_x"],
+                updated["center_y"],
+                updated["width"],
+                updated["height"],
+                updated["angle_deg"],
+                updated["quarter_turns"],
+            )
+            save_jpg_444(
+                cropped,
+                self.settings.data_dir / updated["crop_path"],
+                quality=self.settings.crop_jpeg_quality,
+                dpi=sheet["front_dpi"],
+            )
+            save_preview_jpg(cropped, self.settings.data_dir / updated["thumb_path"], max_edge=700)
+
+        with ThreadPoolExecutor(max_workers=min(6, len(photos))) as pool:
+            list(pool.map(work, photos))
         return self.get_sheet_detail(sheet_id)
 
     def delete_sheet(self, sheet_id: str) -> None:

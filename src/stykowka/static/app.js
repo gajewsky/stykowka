@@ -1,18 +1,27 @@
 (() => {
+  const ICON_VOL_ON = `<svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><polygon points="11 5 6 9 2 9 2 15 6 15 11 19 11 5"/><path d="M15.54 8.46a5 5 0 0 1 0 7.07"/><path d="M19.07 4.93a10 10 0 0 1 0 14.14"/></svg>`;
+  const ICON_VOL_OFF = `<svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><polygon points="11 5 6 9 2 9 2 15 6 15 11 19 11 5"/><line x1="22" y1="9" x2="16" y2="15"/><line x1="16" y1="9" x2="22" y2="15"/></svg>`;
+  const ICON_ROTATE = `<svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="M21 12a9 9 0 1 1-9-9c2.52 0 4.93 1 6.74 2.74L21 8"/><path d="M21 3v5h-5"/></svg>`;
+  const ICON_CROP = `<svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="M6 2v14a2 2 0 0 0 2 2h14"/><path d="M18 22V8a2 2 0 0 0-2-2H2"/></svg>`;
+  const ICON_TRASH = `<svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="M3 6h18"/><path d="M19 6v14c0 1-1 2-2 2H7c-1 0-2-1-2-2V6"/><path d="M8 6V4c0-1 1-2 2-2h4c1 0 2 1 2 2v2"/></svg>`;
+
   const state = {
     batches: [],
-    activeBatchId: localStorage.getItem("pa.batchId") || "",
+    activeBatchId: localStorage.getItem("stykowka.batchId") || "",
     sheets: [],
     activeSheetId: "",
     status: null,
     lastEventId: -1,
-    soundEnabled: localStorage.getItem("pa.sound") !== "0",
+    soundEnabled: localStorage.getItem("stykowka.sound") !== "0",
+    selectedDpi: 600,
     editingBatchId: null,
+    lightboxPhotoId: null,
+    lightboxSide: "front",
   };
 
   const $ = (id) => document.getElementById(id);
 
-  // ---- WebAudio chime (no external sound files) ----
+  // ---- WebAudio chime ----
   let audioCtx = null;
   function playChime(ok = true) {
     if (!state.soundEnabled) return;
@@ -20,14 +29,14 @@
       audioCtx = audioCtx || new (window.AudioContext || window.webkitAudioContext)();
       if (audioCtx.state === "suspended") audioCtx.resume();
       const now = audioCtx.currentTime;
-      const notes = ok ? [659.25, 880.0] : [260.0, 196.0];
+      const notes = ok ? [587.33, 880.0] : [246.94, 196.0];
       notes.forEach((freq, idx) => {
         const osc = audioCtx.createOscillator();
         const gain = audioCtx.createGain();
         osc.type = "sine";
         osc.frequency.value = freq;
         gain.gain.setValueAtTime(0.0001, now + idx * 0.11);
-        gain.gain.exponentialRampToValueAtTime(0.16, now + idx * 0.11 + 0.02);
+        gain.gain.exponentialRampToValueAtTime(0.14, now + idx * 0.11 + 0.02);
         gain.gain.exponentialRampToValueAtTime(0.0001, now + idx * 0.11 + 0.28);
         osc.connect(gain);
         gain.connect(audioCtx.destination);
@@ -52,15 +61,40 @@
     return res.json();
   }
 
-  function showBanner(text, kind = "ok") {
+  let toastTimer = null;
+  function showToast(text, kind = "ok", autoHideMs = 0) {
     const el = $("status-banner");
     el.textContent = text;
-    el.className = `banner banner-${kind}`;
+    el.className = `toast toast-${kind}`;
     el.classList.remove("hidden");
+    clearTimeout(toastTimer);
+    if (autoHideMs > 0) {
+      toastTimer = setTimeout(() => el.classList.add("hidden"), autoHideMs);
+    }
   }
 
-  function hideBanner() {
-    $("status-banner").classList.add("hidden");
+  // ---- Helpers ----
+  function getActiveBatch() {
+    return state.batches.find((b) => b.id === state.activeBatchId) || null;
+  }
+
+  function getActiveSheet() {
+    return state.sheets.find((s) => s.id === state.activeSheetId) || null;
+  }
+
+  function pluralPhotos(n) {
+    if (n === 1) return "1 zdjęcie";
+    const mod10 = n % 10, mod100 = n % 100;
+    if (mod10 >= 2 && mod10 <= 4 && !(mod100 >= 12 && mod100 <= 14)) return `${n} zdjęcia`;
+    return `${n} zdjęć`;
+  }
+
+  function setDpi(dpi) {
+    state.selectedDpi = Number(dpi) || 600;
+    document.querySelectorAll("#dpi-segmented .seg-btn").forEach((btn) => {
+      btn.classList.toggle("active", Number(btn.dataset.dpi) === state.selectedDpi);
+    });
+    $("front-dpi-hint").textContent = `${state.selectedDpi} DPI · JPG 4:4:4`;
   }
 
   // ---- Renderers ----
@@ -70,9 +104,10 @@
     if (!state.batches.length) {
       const opt = document.createElement("option");
       opt.value = "";
-      opt.textContent = "(utwórz pierwszy wsad)";
+      opt.textContent = "Utwórz pierwszy wsad…";
       sel.appendChild(opt);
       state.activeBatchId = "";
+      $("stats-batch").textContent = "0 zdjęć";
       $("batch-path-hint").textContent = "";
       return;
     }
@@ -82,53 +117,47 @@
     state.batches.forEach((b) => {
       const opt = document.createElement("option");
       opt.value = b.id;
-      opt.textContent = `${b.id} · ${b.name} (${b.photo_count} zdj.)`;
+      opt.textContent = `${b.id} · ${b.name} (${b.photo_count})`;
       if (b.id === state.activeBatchId) opt.selected = true;
       sel.appendChild(opt);
     });
     const active = getActiveBatch();
     if (active) {
-      localStorage.setItem("pa.batchId", active.id);
-      $("dpi-select").value = String(active.front_dpi || 600);
-      $("front-dpi-hint").textContent = `${$("dpi-select").value} DPI · JPG 4:4:4 · [Spacja]`;
-      $("stats-batch").textContent = `Wsad ${active.id}: ${active.photo_count} zdjęć · ${active.back_count} rewersów`;
+      localStorage.setItem("stykowka.batchId", active.id);
+      setDpi(active.front_dpi || 600);
+      $("stats-batch").textContent =
+        `${active.id}: ${pluralPhotos(active.photo_count)}` +
+        (active.back_count ? ` · ${active.back_count} rew.` : "");
       $("batch-path-hint").textContent = active.slug;
     }
   }
 
-  function getActiveBatch() {
-    return state.batches.find((b) => b.id === state.activeBatchId) || null;
-  }
-
-  function getActiveSheet() {
-    return state.sheets.find((s) => s.id === state.activeSheetId) || null;
-  }
-
   function renderSheetsList() {
-    const container = $("sheets-list");
-    container.innerHTML = "";
+    const list = $("sheets-list");
+    list.innerHTML = "";
     if (!state.sheets.length) {
-      container.innerHTML = `<p class="muted small">Brak arkuszy w tym wsadzie.</p>`;
+      list.innerHTML = `<p class="sheet-sub">Brak arkuszy w tym wsadzie.</p>`;
       return;
     }
     state.sheets.forEach((s) => {
-      const div = document.createElement("div");
-      div.className = `sheet-item ${s.id === state.activeSheetId ? "active" : ""}`;
-      div.innerHTML = `
-        <img src="/media/${s.front_preview_path}?v=${encodeURIComponent(s.created_at)}" alt="${s.id}" loading="lazy">
+      const btn = document.createElement("button");
+      btn.type = "button";
+      btn.className = `roll-item ${s.id === state.activeSheetId ? "active" : ""}`;
+      btn.innerHTML = `
+        <img class="roll-thumb" src="/media/${s.front_preview_path}?v=${encodeURIComponent(s.created_at)}" alt="${s.id}" loading="lazy">
         <div>
-          <div class="sheet-item-id">${s.id}</div>
-          <div class="sheet-item-sub">${s.photos.length} zdjęć · ${s.front_dpi} DPI</div>
-          <div class="sheet-item-sub">${s.back_path ? `✓ rewers (${s.back_count})` : "bez rewersu"}</div>
+          <div class="roll-id">${s.id}</div>
+          <div class="roll-sub">${pluralPhotos(s.photos.length)} · ${s.front_dpi} DPI</div>
+          <div class="roll-sub ${s.back_path ? "roll-back-ok" : ""}">${s.back_path ? `Rewers (${s.back_count})` : "Bez rewersu"}</div>
         </div>
       `;
-      div.addEventListener("click", () => {
+      btn.addEventListener("click", () => {
         state.activeSheetId = s.id;
         renderSheetsList();
         renderActiveSheet();
         updateActionButtons();
       });
-      container.appendChild(div);
+      list.appendChild(btn);
     });
   }
 
@@ -138,56 +167,68 @@
     grid.innerHTML = "";
 
     if (!sheet) {
-      $("sheet-title").textContent = "Brak zeskanowanych arkuszy";
-      $("sheet-meta").textContent = "Połóż 3–4 zdjęcia na szybie (z czarnym brystolem pod pokrywą) i naciśnij Spację.";
+      $("sheet-title").textContent = "Stół podświetlany gotowy";
+      $("sheet-meta").textContent =
+        "Połóż 3–4 zdjęcia na szybie z czarnym brystolem pod pokrywą i naciśnij Spację — albo upuść plik arkusza na stół.";
       $("sheet-actions").classList.add("hidden");
+      grid.innerHTML = `
+        <div class="empty-mat">
+          <p class="empty-mat-title">Brak arkuszy w wybranym wsadzie</p>
+          <p class="empty-mat-sub">Ustaw odbitki z odstępem ok. 5 mm, zamknij pokrywę z czarnym brystolem i wciśnij Spację. Wycięte kadry JPG 4:4:4 pojawią się tutaj automatycznie.</p>
+        </div>
+      `;
       return;
     }
 
-    $("sheet-title").textContent = `Arkusz ${sheet.id} (${sheet.photos.length} zdjęć)`;
+    $("sheet-title").textContent = `Arkusz ${sheet.id}`;
     $("sheet-meta").textContent =
-      `Awers: ${sheet.front_width}×${sheet.front_height} px @ ${sheet.front_dpi} DPI` +
-      (sheet.back_path ? ` · Rewers sparowany (${sheet.back_count}/${sheet.photos.length})` : " · Rewers: brak (naciśnij R aby zeskanować)");
+      `${pluralPhotos(sheet.photos.length)} · ${sheet.front_width}×${sheet.front_height} px @ ${sheet.front_dpi} DPI` +
+      (sheet.back_path
+        ? ` · sparowane rewersy: ${sheet.back_count}/${sheet.photos.length}`
+        : " · brak rewersu (naciśnij R, aby zeskanować tył)");
     $("sheet-actions").classList.remove("hidden");
 
     if (!sheet.photos.length) {
-      grid.innerHTML = `<p class="muted">Nie wykryto automatycznie żadnych zdjęć — kliknij „✎ Edytuj ramki”, aby zaznaczyć je ręcznie.</p>`;
+      grid.innerHTML = `
+        <div class="empty-mat">
+          <p class="empty-mat-title">Nie wykryto kadrów automatycznie</p>
+          <p class="empty-mat-sub">Kliknij „Edytuj ramki”, aby zaznaczyć zdjęcia ręcznie na podglądzie szyby.</p>
+        </div>
+      `;
       return;
     }
 
-    sheet.photos.forEach((p) => {
-      const card = document.createElement("div");
-      card.className = "photo-card";
+    sheet.photos.forEach((p, idx) => {
+      const card = document.createElement("article");
+      card.className = "print-card";
       const bust = encodeURIComponent(p.updated_at);
       const hasBack = Boolean(p.back_thumb_path);
-      const dims = `${Math.round(p.width)}×${Math.round(p.height)} · ${p.angle_deg.toFixed(1)}°`;
+      const frameNo = String(idx + 1).padStart(2, "0");
+      const dims = `${Math.round(p.width)}×${Math.round(p.height)} px · ${p.angle_deg.toFixed(1)}°`;
+
       card.innerHTML = `
-        <div class="photo-media ${hasBack ? "split" : ""}">
-          <a href="/media/${p.crop_path}?v=${bust}" target="_blank" title="Otwórz pełną rozdzielczość">
-            <img src="/media/${p.thumb_path}?v=${bust}" alt="${p.id}">
-          </a>
-          ${hasBack ? `
-            <a href="/media/${p.back_crop_path}?v=${bust}" target="_blank" title="Otwórz rewers w pełnej rozdzielczości">
-              <img src="/media/${p.back_thumb_path}?v=${bust}" alt="${p.id} rewers">
-            </a>
-            <span class="badge-back">REWERS</span>
-          ` : ""}
+        <div class="print-stage ${hasBack ? "has-back" : ""}" data-zoom="${p.id}">
+          <span class="frame-num">${frameNo}</span>
+          <img src="/media/${p.thumb_path}?v=${bust}" alt="${p.id}">
+          ${hasBack ? `<img src="/media/${p.back_thumb_path}?v=${bust}" alt="${p.id} rewers"><span class="back-tag">Rewers</span>` : ""}
         </div>
-        <div class="photo-foot">
-          <div>
-            <div class="photo-id">${p.id}.jpg</div>
-            <div class="photo-dims">${dims}</div>
+        <div class="print-meta">
+          <div class="print-id-block">
+            <div class="mono-id">${p.id}.jpg</div>
+            <div class="print-dims">${dims}</div>
           </div>
-          <div class="photo-btns">
-            <button class="btn" data-rot="${p.id}" title="Obróć 90° w prawo">↻ 90°</button>
-            <button class="btn" data-edit="${p.id}" title="Popraw ramkę">✎</button>
-            <button class="btn btn-danger-ghost" data-del="${p.id}" title="Usuń wycinek">🗑</button>
+          <div class="print-actions">
+            <button type="button" class="icon-btn" data-rot="${p.id}" title="Obróć 90° w prawo" aria-label="Obróć 90 stopni">${ICON_ROTATE}</button>
+            <button type="button" class="icon-btn" data-edit="${p.id}" title="Edytuj ramkę" aria-label="Edytuj ramkę">${ICON_CROP}</button>
+            <button type="button" class="icon-btn icon-btn-danger" data-del="${p.id}" title="Usuń wycinek" aria-label="Usuń wycinek">${ICON_TRASH}</button>
           </div>
         </div>
       `;
-      card.querySelector(`[data-rot]`).addEventListener("click", () => rotatePhoto(p));
-      card.querySelector(`[data-edit]`).addEventListener("click", () => openCropEditor(sheet, p.id));
-      card.querySelector(`[data-del]`).addEventListener("click", () => deletePhoto(p.id));
+
+      card.querySelector("[data-zoom]").addEventListener("click", () => openLightbox(p.id));
+      card.querySelector("[data-rot]").addEventListener("click", () => rotatePhoto(p));
+      card.querySelector("[data-edit]").addEventListener("click", () => openCropEditor(sheet, p.id));
+      card.querySelector("[data-del]").addEventListener("click", () => deletePhoto(p.id));
       grid.appendChild(card);
     });
   }
@@ -199,8 +240,8 @@
     $("btn-scan-front").disabled = busy || !hasBatch;
     $("btn-scan-back").disabled = busy || !activeSheet;
     $("back-sheet-hint").textContent = activeSheet
-      ? `300 DPI · dla ${activeSheet.id} · [R]`
-      : "300 DPI · najpierw zeskanuj awers · [R]";
+      ? `300 DPI · dla ${activeSheet.id}`
+      : "300 DPI · najpierw zeskanuj awers";
   }
 
   function renderStatus() {
@@ -209,18 +250,19 @@
     const pill = $("scanner-pill");
     const txt = $("scanner-text");
     if (st.phase !== "idle") {
-      pill.className = "pill pill-busy";
-      txt.textContent = `${st.phase_message} ${st.elapsed_s != null ? `(${st.elapsed_s}s)` : ""}`;
-      showBanner(`${st.phase_message} ${st.elapsed_s != null ? `${st.elapsed_s} s` : ""}`, "busy");
+      pill.className = "status-pill status-busy";
+      const secs = st.elapsed_s != null ? ` (${st.elapsed_s} s)` : "";
+      txt.textContent = `${st.phase_message}${secs}`;
+      showToast(`${st.phase_message}${secs}`, "busy");
     } else if (st.scanner_found) {
-      pill.className = "pill pill-ok";
+      pill.className = "status-pill status-ok";
       txt.textContent = st.scanner_message;
     } else {
-      pill.className = "pill pill-err";
+      pill.className = "status-pill status-err";
       txt.textContent = st.scanner_message || "Brak skanera";
     }
     if (st.stats) {
-      $("stats-total").textContent = `Razem: ${st.stats.photos} zdjęć (${st.stats.sheets} ark.)`;
+      $("stats-total").textContent = `Razem ${st.stats.photos}`;
     }
     updateActionButtons();
   }
@@ -250,6 +292,7 @@
     renderSheetsList();
     renderActiveSheet();
     updateActionButtons();
+    if (state.lightboxPhotoId) renderLightbox();
   }
 
   async function pollStatus() {
@@ -261,7 +304,7 @@
       if (prevEvent !== -1 && st.last_event_id > prevEvent) {
         state.lastEventId = st.last_event_id;
         playChime(Boolean(st.last_ok));
-        showBanner(st.last_message, st.last_ok ? "ok" : "err");
+        showToast(st.last_message, st.last_ok ? "ok" : "err", st.last_ok ? 5000 : 0);
         await loadBatches();
         if (st.last_sheet_id && state.activeBatchId) {
           await loadSheets(state.activeBatchId, st.last_sheet_id);
@@ -279,15 +322,14 @@
       return;
     }
     try {
-      const dpi = parseInt($("dpi-select").value, 10) || 600;
       state.status = await api("/api/scan/front", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ batch_id: state.activeBatchId, dpi }),
+        body: JSON.stringify({ batch_id: state.activeBatchId, dpi: state.selectedDpi }),
       });
       renderStatus();
     } catch (err) {
-      showBanner(err.message, "err");
+      showToast(err.message, "err");
     }
   }
 
@@ -303,7 +345,7 @@
       });
       renderStatus();
     } catch (err) {
-      showBanner(err.message, "err");
+      showToast(err.message, "err");
     }
   }
 
@@ -316,7 +358,20 @@
       });
       await loadSheets(state.activeBatchId, state.activeSheetId);
     } catch (err) {
-      showBanner(err.message, "err");
+      showToast(err.message, "err");
+    }
+  }
+
+  async function rotateAllOnSheet() {
+    const sheet = getActiveSheet();
+    if (!sheet) return;
+    showToast("Obracam wszystkie zdjęcia na arkuszu…", "busy");
+    try {
+      await api(`/api/sheets/${sheet.id}/rotate-all?delta=1`, { method: "POST" });
+      await loadSheets(state.activeBatchId, sheet.id);
+      showToast(`Obrócono wszystkie zdjęcia na arkuszu ${sheet.id}`, "ok", 3000);
+    } catch (err) {
+      showToast(err.message, "err");
     }
   }
 
@@ -330,7 +385,7 @@
   async function redetect(trimMargins) {
     const sheet = getActiveSheet();
     if (!sheet) return;
-    showBanner("Ponowne wykrywanie zdjęć...", "busy");
+    showToast("Ponowne wykrywanie kadrów…", "busy");
     try {
       await api(`/api/sheets/${sheet.id}/redetect`, {
         method: "POST",
@@ -339,9 +394,9 @@
       });
       await loadBatches();
       await loadSheets(state.activeBatchId, sheet.id);
-      showBanner(`Ponownie wykryto zdjęcia dla ${sheet.id}`, "ok");
+      showToast(`Przeliczono kadry dla ${sheet.id}`, "ok", 3500);
     } catch (err) {
-      showBanner(err.message, "err");
+      showToast(err.message, "err");
     }
   }
 
@@ -352,15 +407,15 @@
     await api(`/api/sheets/${sheet.id}`, { method: "DELETE" });
     state.activeSheetId = "";
     await loadBatches();
-    showBanner(`Usunięto arkusz ${sheet.id}`, "ok");
+    showToast(`Usunięto arkusz ${sheet.id}`, "ok", 3500);
   }
 
   async function importSheetFile(file) {
     if (!state.activeBatchId) {
-      showBanner("Najpierw utwórz wsad.", "err");
+      showToast("Najpierw utwórz wsad.", "err");
       return;
     }
-    showBanner(`Importuję i dzielę ${file.name}...`, "busy");
+    showToast(`Importuję i dzielę ${file.name}…`, "busy");
     try {
       const form = new FormData();
       form.append("file", file);
@@ -371,17 +426,17 @@
       playChime(true);
       await loadBatches();
       await loadSheets(state.activeBatchId, detail.id);
-      showBanner(`Zaimportowano ${detail.id} — wykryto ${detail.photos.length} zdjęć`, "ok");
+      showToast(`Zaimportowano ${detail.id} — wykryto ${pluralPhotos(detail.photos.length)}`, "ok", 5000);
     } catch (err) {
       playChime(false);
-      showBanner(err.message, "err");
+      showToast(err.message, "err");
     }
   }
 
   // ---- Batch modal ----
   function openBatchModal(batch = null) {
     state.editingBatchId = batch ? batch.id : null;
-    $("modal-batch-title").textContent = batch ? `Edytuj wsad ${batch.id}` : "Nowy wsad (album / pudełko)";
+    $("modal-batch-title").textContent = batch ? `Edytuj wsad ${batch.id}` : "Nowy wsad";
     $("f-batch-name").value = batch ? batch.name : "";
     $("f-batch-desc").value = batch ? batch.description : "";
     $("f-batch-era").value = batch ? batch.era_hint : "";
@@ -424,8 +479,86 @@
       closeBatchModal();
       await loadBatches();
     } catch (err) {
-      showBanner(err.message, "err");
+      showToast(err.message, "err");
     }
+  });
+
+  // ---- Lightbox (Lupka) ----
+  function openLightbox(photoId) {
+    state.lightboxPhotoId = photoId;
+    state.lightboxSide = "front";
+    $("modal-lightbox").classList.remove("hidden");
+    renderLightbox();
+  }
+
+  function closeLightbox() {
+    state.lightboxPhotoId = null;
+    $("modal-lightbox").classList.add("hidden");
+  }
+
+  function renderLightbox() {
+    const sheet = getActiveSheet();
+    if (!sheet || !state.lightboxPhotoId) return;
+    const idx = sheet.photos.findIndex((p) => p.id === state.lightboxPhotoId);
+    if (idx < 0) {
+      closeLightbox();
+      return;
+    }
+    const p = sheet.photos[idx];
+    const hasBack = Boolean(p.back_crop_path);
+    if (!hasBack) state.lightboxSide = "front";
+    const bust = encodeURIComponent(p.updated_at);
+    const showingBack = state.lightboxSide === "back" && hasBack;
+    const imgPath = showingBack ? p.back_crop_path : p.crop_path;
+
+    $("lb-id").textContent = `${p.id}.jpg${showingBack ? " · REWERS" : ""}`;
+    $("lb-dims").textContent = `${Math.round(p.width)}×${Math.round(p.height)} px · ${p.angle_deg.toFixed(1)}° · ${idx + 1}/${sheet.photos.length}`;
+    $("lb-img").src = `/media/${imgPath}?v=${bust}`;
+    $("lb-open-raw").href = `/media/${imgPath}?v=${bust}`;
+
+    const toggleBtn = $("lb-toggle-side");
+    if (hasBack) {
+      toggleBtn.classList.remove("hidden");
+      toggleBtn.textContent = showingBack ? "Pokaż awers" : "Pokaż rewers";
+    } else {
+      toggleBtn.classList.add("hidden");
+    }
+    $("lb-prev").disabled = idx <= 0;
+    $("lb-next").disabled = idx >= sheet.photos.length - 1;
+  }
+
+  function stepLightbox(delta) {
+    const sheet = getActiveSheet();
+    if (!sheet || !state.lightboxPhotoId) return;
+    const idx = sheet.photos.findIndex((p) => p.id === state.lightboxPhotoId);
+    const nextIdx = idx + delta;
+    if (nextIdx >= 0 && nextIdx < sheet.photos.length) {
+      state.lightboxPhotoId = sheet.photos[nextIdx].id;
+      state.lightboxSide = "front";
+      renderLightbox();
+    }
+  }
+
+  $("lb-close").addEventListener("click", closeLightbox);
+  $("lb-prev").addEventListener("click", () => stepLightbox(-1));
+  $("lb-next").addEventListener("click", () => stepLightbox(1));
+  $("lb-toggle-side").addEventListener("click", () => {
+    state.lightboxSide = state.lightboxSide === "front" ? "back" : "front";
+    renderLightbox();
+  });
+  $("lb-rotate").addEventListener("click", async () => {
+    const sheet = getActiveSheet();
+    const p = sheet && sheet.photos.find((x) => x.id === state.lightboxPhotoId);
+    if (p) await rotatePhoto(p);
+  });
+  $("lb-edit").addEventListener("click", () => {
+    const sheet = getActiveSheet();
+    const id = state.lightboxPhotoId;
+    closeLightbox();
+    if (sheet && id) openCropEditor(sheet, id);
+  });
+  $("modal-lightbox").addEventListener("click", (e) => {
+    if (e.target === $("modal-lightbox")) closeLightbox();
   });
 
   // ---- Interactive Rotated-Rect Crop Editor ----
@@ -433,7 +566,7 @@
     sheet: null,
     img: null,
     scale: 1,
-    boxes: [], // { id, isNew, deleted, center_x, center_y, width, height, angle_deg, quarter_turns }
+    boxes: [],
     selectedIdx: -1,
     drag: null,
   };
@@ -452,7 +585,7 @@
       x: cx - (-hh - 26) * sin,
       y: cy + (-hh - 26) * cos,
     };
-    return { pts, rotHandle, cx, cy };
+    return { pts, rotHandle };
   }
 
   function drawEditor() {
@@ -464,49 +597,46 @@
     editor.boxes.forEach((b, idx) => {
       if (b.deleted) return;
       const sel = idx === editor.selectedIdx;
-      const { pts, rotHandle, cx, cy } = boxCornersCanvas(b);
+      const { pts, rotHandle } = boxCornersCanvas(b);
 
       ctx.save();
       ctx.beginPath();
       ctx.moveTo(pts[0].x, pts[0].y);
       pts.slice(1).forEach((p) => ctx.lineTo(p.x, p.y));
       ctx.closePath();
-      ctx.fillStyle = sel ? "rgba(16, 185, 129, 0.16)" : "rgba(59, 130, 246, 0.12)";
+      ctx.fillStyle = sel ? "rgba(226, 149, 55, 0.16)" : "rgba(243, 238, 229, 0.08)";
       ctx.fill();
-      ctx.lineWidth = sel ? 2.5 : 1.8;
-      ctx.strokeStyle = sel ? "#10b981" : "#60a5fa";
+      ctx.lineWidth = sel ? 2.4 : 1.5;
+      ctx.strokeStyle = sel ? "#e29537" : "#b9b0a1";
       ctx.stroke();
 
-      // Label
-      ctx.fillStyle = sel ? "#10b981" : "#3b82f6";
-      ctx.fillRect(pts[0].x, pts[0].y - 20, 96, 20);
-      ctx.fillStyle = "#fff";
-      ctx.font = "bold 11px ui-monospace, monospace";
-      ctx.fillText(b.id || "NOWE", pts[0].x + 5, pts[0].y - 6);
+      ctx.fillStyle = sel ? "#e29537" : "#29251f";
+      ctx.fillRect(pts[0].x, pts[0].y - 20, 102, 20);
+      ctx.fillStyle = sel ? "#16120c" : "#f3eee5";
+      ctx.font = "600 11px 'JetBrains Mono', monospace";
+      ctx.fillText(b.id ? b.id.slice(-7) : "NOWY", pts[0].x + 6, pts[0].y - 6);
 
       if (sel) {
-        // Rotation handle
         const topMid = { x: (pts[0].x + pts[1].x) / 2, y: (pts[0].y + pts[1].y) / 2 };
         ctx.beginPath();
         ctx.moveTo(topMid.x, topMid.y);
         ctx.lineTo(rotHandle.x, rotHandle.y);
-        ctx.strokeStyle = "#f59e0b";
+        ctx.strokeStyle = "#e29537";
         ctx.lineWidth = 2;
         ctx.stroke();
 
         ctx.beginPath();
         ctx.arc(rotHandle.x, rotHandle.y, 7, 0, Math.PI * 2);
-        ctx.fillStyle = "#f59e0b";
+        ctx.fillStyle = "#e29537";
         ctx.fill();
 
-        // Corner handles
         pts.forEach((p) => {
           ctx.beginPath();
           ctx.arc(p.x, p.y, 6, 0, Math.PI * 2);
-          ctx.fillStyle = "#10b981";
+          ctx.fillStyle = "#f3eee5";
           ctx.fill();
-          ctx.strokeStyle = "#fff";
-          ctx.lineWidth = 1.5;
+          ctx.strokeStyle = "#16120c";
+          ctx.lineWidth = 1.8;
           ctx.stroke();
         });
       }
@@ -567,24 +697,22 @@
 
   $("editor-canvas").addEventListener("pointerdown", (evt) => {
     const { x, y } = canvasCoords(evt);
-    // Check handles of selected box first
     if (editor.selectedIdx >= 0 && !editor.boxes[editor.selectedIdx].deleted) {
       const b = editor.boxes[editor.selectedIdx];
       const { pts, rotHandle } = boxCornersCanvas(b);
-      if (Math.hypot(x - rotHandle.x, y - rotHandle.y) <= 13) {
+      if (Math.hypot(x - rotHandle.x, y - rotHandle.y) <= 14) {
         editor.drag = { mode: "rotate", idx: editor.selectedIdx };
         $("editor-canvas").setPointerCapture(evt.pointerId);
         return;
       }
       for (let c = 0; c < 4; c++) {
-        if (Math.hypot(x - pts[c].x, y - pts[c].y) <= 12) {
+        if (Math.hypot(x - pts[c].x, y - pts[c].y) <= 13) {
           editor.drag = { mode: "corner", idx: editor.selectedIdx, corner: c, startBox: { ...b } };
           $("editor-canvas").setPointerCapture(evt.pointerId);
           return;
         }
       }
     }
-    // Hit test any box
     for (let i = editor.boxes.length - 1; i >= 0; i--) {
       const b = editor.boxes[i];
       if (!b.deleted && pointInRotatedBox(b, x, y)) {
@@ -618,7 +746,6 @@
       b.angle_deg = deg;
       b.dirty = true;
     } else if (editor.drag.mode === "corner") {
-      // Opposite corner stays fixed while dragged corner defines new width/height in local axes.
       const sb = editor.drag.startBox;
       const rad = (sb.angle_deg * Math.PI) / 180;
       const cos = Math.cos(rad), sin = Math.sin(rad);
@@ -645,8 +772,6 @@
 
   $("btn-editor-add").addEventListener("click", () => {
     if (!editor.sheet) return;
-    const w = editor.sheet.front_width * 0.55;
-    const h = editor.sheet.front_height * 0.28;
     editor.boxes.push({
       id: null,
       isNew: true,
@@ -654,8 +779,8 @@
       dirty: true,
       center_x: editor.sheet.front_width / 2,
       center_y: editor.sheet.front_height / 2,
-      width: w,
-      height: h,
+      width: editor.sheet.front_width * 0.55,
+      height: editor.sheet.front_height * 0.28,
       angle_deg: 0,
       quarter_turns: 0,
     });
@@ -670,14 +795,12 @@
     drawEditor();
   });
 
-  $("btn-editor-close").addEventListener("click", () => {
-    $("modal-editor").classList.add("hidden");
-  });
+  $("btn-editor-close").addEventListener("click", () => $("modal-editor").classList.add("hidden"));
 
   $("btn-editor-save").addEventListener("click", async () => {
     const btn = $("btn-editor-save");
     btn.disabled = true;
-    btn.textContent = "Zapisuję...";
+    btn.textContent = "Zapisuję…";
     try {
       for (const b of editor.boxes) {
         if (b.deleted && b.id) {
@@ -712,13 +835,27 @@
       $("modal-editor").classList.add("hidden");
       await loadBatches();
       await loadSheets(state.activeBatchId, editor.sheet.id);
-      showBanner(`Zapisano ramki dla ${editor.sheet.id}`, "ok");
+      showToast(`Zapisano ramki dla ${editor.sheet.id}`, "ok", 3500);
     } catch (err) {
-      showBanner(err.message, "err");
+      showToast(err.message, "err");
     } finally {
       btn.disabled = false;
       btn.textContent = "Zapisz ramki";
     }
+  });
+
+  // ---- Drag-and-drop sheet import ----
+  const dropzone = $("dropzone");
+  dropzone.addEventListener("dragover", (e) => {
+    e.preventDefault();
+    dropzone.classList.add("drag-over");
+  });
+  dropzone.addEventListener("dragleave", () => dropzone.classList.remove("drag-over"));
+  dropzone.addEventListener("drop", (e) => {
+    e.preventDefault();
+    dropzone.classList.remove("drag-over");
+    const file = e.dataTransfer && e.dataTransfer.files && e.dataTransfer.files[0];
+    if (file) importSheetFile(file);
   });
 
   // ---- Wire up controls ----
@@ -728,8 +865,8 @@
     renderBatches();
     if (state.activeBatchId) await loadSheets(state.activeBatchId);
   });
-  $("dpi-select").addEventListener("change", () => {
-    $("front-dpi-hint").textContent = `${$("dpi-select").value} DPI · JPG 4:4:4 · [Spacja]`;
+  document.querySelectorAll("#dpi-segmented .seg-btn").forEach((btn) => {
+    btn.addEventListener("click", () => setDpi(btn.dataset.dpi));
   });
   $("btn-new-batch").addEventListener("click", () => openBatchModal(null));
   $("btn-edit-batch").addEventListener("click", () => {
@@ -737,8 +874,10 @@
     if (b) openBatchModal(b);
   });
   $("btn-cancel-batch").addEventListener("click", closeBatchModal);
+  $("btn-cancel-batch-x").addEventListener("click", closeBatchModal);
   $("btn-scan-front").addEventListener("click", triggerScanFront);
   $("btn-scan-back").addEventListener("click", triggerScanBack);
+  $("btn-rotate-all").addEventListener("click", rotateAllOnSheet);
   $("btn-edit-crops").addEventListener("click", () => {
     const s = getActiveSheet();
     if (s) openCropEditor(s);
@@ -752,33 +891,61 @@
     e.target.value = "";
   });
 
-  function updateSoundIcon() {
-    $("btn-sound").textContent = state.soundEnabled ? "🔔" : "🔕";
+  function updateSoundBtn() {
+    $("btn-sound").innerHTML = state.soundEnabled ? ICON_VOL_ON : ICON_VOL_OFF;
+    $("btn-sound").title = state.soundEnabled ? "Dźwięk po skanie: włączony" : "Dźwięk po skanie: wyciszony";
   }
-  updateSoundIcon();
+  updateSoundBtn();
   $("btn-sound").addEventListener("click", () => {
     state.soundEnabled = !state.soundEnabled;
-    localStorage.setItem("pa.sound", state.soundEnabled ? "1" : "0");
-    updateSoundIcon();
+    localStorage.setItem("stykowka.sound", state.soundEnabled ? "1" : "0");
+    updateSoundBtn();
     if (state.soundEnabled) playChime(true);
   });
 
-  // ---- Keyboard shortcuts ----
+  // ---- Keyboard shortcuts (zero animation, instant response) ----
   window.addEventListener("keydown", (e) => {
     const tag = (e.target && e.target.tagName) || "";
-    const inModal = !$("modal-batch").classList.contains("hidden") || !$("modal-editor").classList.contains("hidden");
+    const lightboxOpen = !$("modal-lightbox").classList.contains("hidden");
+    const batchOpen = !$("modal-batch").classList.contains("hidden");
+    const editorOpen = !$("modal-editor").classList.contains("hidden");
+
     if (e.key === "Escape") {
-      closeBatchModal();
-      $("modal-editor").classList.add("hidden");
+      if (lightboxOpen) closeLightbox();
+      else if (editorOpen) $("modal-editor").classList.add("hidden");
+      else if (batchOpen) closeBatchModal();
       return;
     }
-    if (inModal || tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT") return;
+
+    if (lightboxOpen) {
+      if (e.key === "ArrowLeft") { e.preventDefault(); stepLightbox(-1); }
+      else if (e.key === "ArrowRight") { e.preventDefault(); stepLightbox(1); }
+      else if (e.key === "b" || e.key === "B") { $("lb-toggle-side").click(); }
+      return;
+    }
+
+    if (batchOpen || editorOpen || tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT") return;
+
     if (e.code === "Space") {
       e.preventDefault();
       if (!$("btn-scan-front").disabled) triggerScanFront();
     } else if (e.key === "r" || e.key === "R") {
       e.preventDefault();
       if (!$("btn-scan-back").disabled) triggerScanBack();
+    } else if (e.key === "e" || e.key === "E") {
+      const s = getActiveSheet();
+      if (s) { e.preventDefault(); openCropEditor(s); }
+    } else if (e.key === "ArrowLeft" || e.key === "ArrowRight") {
+      if (!state.sheets.length) return;
+      const idx = state.sheets.findIndex((s) => s.id === state.activeSheetId);
+      const next = idx + (e.key === "ArrowRight" ? 1 : -1);
+      if (next >= 0 && next < state.sheets.length) {
+        e.preventDefault();
+        state.activeSheetId = state.sheets[next].id;
+        renderSheetsList();
+        renderActiveSheet();
+        updateActionButtons();
+      }
     }
   });
 
