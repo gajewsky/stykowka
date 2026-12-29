@@ -1,0 +1,699 @@
+"""Core production-line scanning, auto-split, JPG 4:4:4 export, and back pairing."""
+
+from __future__ import annotations
+
+import logging
+import tempfile
+import threading
+import time
+from concurrent.futures import ThreadPoolExecutor
+from pathlib import Path
+from typing import Any
+
+import numpy as np
+import yaml
+from PIL import Image
+
+from photo_archive.config import Settings
+from photo_archive.db import FactoryDB, now_iso
+from photo_archive.detector import (
+    DetectedRegion,
+    DetectorConfig,
+    OpenCvPhotoDetector,
+    pair_back_regions,
+    resize_max_edge,
+    upright_crop,
+)
+from photo_archive.scanner import SaneScanner, ScannerDevice, ScannerError
+
+logger = logging.getLogger(__name__)
+
+_PROBE_TTL_S = 15.0
+_BUSY_RETRIES = 3
+_BUSY_DELAY_S = 2.5
+
+# Allow large 600-1200 DPI flatbed images without DecompressionBombError.
+Image.MAX_IMAGE_PIXELS = 400_000_000
+
+
+def save_jpg_444(rgb: np.ndarray, path: Path, *, quality: int = 98, dpi: int = 600) -> None:
+    """Save RGB numpy array as full-chroma 4:4:4 baseline JPEG with DPI metadata."""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = path.with_suffix(".tmp.jpg")
+    Image.fromarray(rgb, mode="RGB").save(
+        tmp,
+        format="JPEG",
+        quality=quality,
+        subsampling=0,  # 4:4:4: zero chroma subsampling!
+        optimize=False,
+        dpi=(dpi, dpi),
+    )
+    tmp.replace(path)
+
+
+def save_preview_jpg(rgb: np.ndarray, path: Path, *, max_edge: int, quality: int = 86) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    resized = resize_max_edge(rgb, max_edge)
+    tmp = path.with_suffix(".tmp.jpg")
+    Image.fromarray(resized, mode="RGB").save(
+        tmp,
+        format="JPEG",
+        quality=quality,
+        subsampling=0,
+    )
+    tmp.replace(path)
+
+
+def load_rgb(path: Path) -> np.ndarray:
+    with Image.open(path) as im:
+        return np.asarray(im.convert("RGB"))
+
+
+class FactoryEngine:
+    """Coordinates the scanner, background capture jobs, OpenCV splitting, and exports."""
+
+    def __init__(self, settings: Settings, db: FactoryDB, scanner: SaneScanner | None = None) -> None:
+        self.settings = settings
+        self.db = db
+        self.scanner = scanner or SaneScanner()
+        self._state_lock = threading.Lock()
+        self._device_lock = threading.Lock()
+        self._probe_cache: tuple[float, bool, str, list[ScannerDevice]] | None = None
+
+        self._phase: str = "idle"  # idle | scanning_front | scanning_back | processing
+        self._phase_message: str = "Gotowy"
+        self._phase_started_at: float | None = None
+        self._last_event_id: int = 0
+        self._last_ok: bool | None = None
+        self._last_message: str = ""
+        self._last_sheet_id: str | None = None
+        self._last_action: str | None = None  # front | back | import
+
+    # ---- Batch helpers ----
+
+    def batch_dir(self, batch: dict[str, Any]) -> Path:
+        return self.settings.batches_dir / batch["slug"]
+
+    def write_batch_yaml(self, batch: dict[str, Any]) -> None:
+        bdir = self.batch_dir(batch)
+        (bdir / "01_raw_sheets").mkdir(parents=True, exist_ok=True)
+        (bdir / "02_photos").mkdir(parents=True, exist_ok=True)
+        (bdir / ".thumbs").mkdir(parents=True, exist_ok=True)
+        payload = {
+            "id": batch["id"],
+            "slug": batch["slug"],
+            "name": batch["name"],
+            "description": batch["description"],
+            "era_hint": batch["era_hint"],
+            "location_hint": batch["location_hint"],
+            "trim_margins": bool(batch["trim_margins"]),
+            "front_dpi": int(batch["front_dpi"]),
+            "created_at": batch["created_at"],
+        }
+        (bdir / "batch.yaml").write_text(
+            yaml.safe_dump(payload, allow_unicode=True, sort_keys=False),
+            encoding="utf-8",
+        )
+
+    def create_batch(self, **kwargs: Any) -> dict[str, Any]:
+        batch = self.db.create_batch(**kwargs)
+        self.write_batch_yaml(batch)
+        return batch
+
+    def update_batch(self, batch_id: str, **kwargs: Any) -> dict[str, Any] | None:
+        batch = self.db.update_batch(batch_id, **kwargs)
+        if batch:
+            self.write_batch_yaml(batch)
+        return batch
+
+    # ---- Scanner status & probing ----
+
+    def _probe_scanner(self, force: bool = False) -> tuple[bool, str, list[ScannerDevice]]:
+        now = time.monotonic()
+        if not force and self._probe_cache and (now - self._probe_cache[0]) < _PROBE_TTL_S:
+            _, found, msg, devices = self._probe_cache
+            return found, msg, devices
+
+        # Never block HTTP status polling while a scan holds the USB device.
+        if not self._device_lock.acquire(blocking=False):
+            if self._probe_cache:
+                _, found, msg, devices = self._probe_cache
+                return found, msg, devices
+            return True, "Skaner zajęty", []
+
+        try:
+            devices = self.scanner.list_devices()
+            if devices:
+                result = (True, devices[0].description, devices)
+            else:
+                result = (False, "Nie wykryto skanera USB", [])
+        except ScannerError as exc:
+            result = (False, str(exc), [])
+        finally:
+            self._device_lock.release()
+
+        self._probe_cache = (time.monotonic(), *result)
+        return result
+
+    def status(self, force_probe: bool = False) -> dict[str, Any]:
+        found, scanner_msg, devices = self._probe_scanner(force=force_probe)
+        with self._state_lock:
+            elapsed = (
+                round(time.monotonic() - self._phase_started_at, 1)
+                if self._phase_started_at is not None
+                else None
+            )
+            return {
+                "phase": self._phase,
+                "phase_message": self._phase_message,
+                "elapsed_s": elapsed,
+                "scanner_found": found,
+                "scanner_message": scanner_msg,
+                "devices": [{"name": d.name, "description": d.description} for d in devices],
+                "last_event_id": self._last_event_id,
+                "last_ok": self._last_ok,
+                "last_message": self._last_message,
+                "last_sheet_id": self._last_sheet_id,
+                "last_action": self._last_action,
+                "stats": self.db.stats(),
+            }
+
+    def _begin_job(self, phase: str, message: str) -> None:
+        with self._state_lock:
+            if self._phase != "idle":
+                raise RuntimeError("Skanowanie lub przetwarzanie już trwa")
+            self._phase = phase
+            self._phase_message = message
+            self._phase_started_at = time.monotonic()
+
+    def _set_phase(self, phase: str, message: str) -> None:
+        with self._state_lock:
+            self._phase = phase
+            self._phase_message = message
+
+    def _finish_job(
+        self,
+        *,
+        ok: bool,
+        message: str,
+        sheet_id: str | None = None,
+        action: str | None = None,
+    ) -> None:
+        with self._state_lock:
+            self._phase = "idle"
+            self._phase_message = "Gotowy"
+            self._phase_started_at = None
+            self._last_event_id += 1
+            self._last_ok = ok
+            self._last_message = message
+            if sheet_id is not None:
+                self._last_sheet_id = sheet_id
+            self._last_action = action
+
+    # ---- Capture helpers ----
+
+    def _scan_to_temp_tiff(self, dpi: int) -> tuple[np.ndarray, str]:
+        if not self._device_lock.acquire(timeout=30.0):
+            raise ScannerError("Skaner jest zajęty")
+        try:
+            with tempfile.TemporaryDirectory(prefix="photo_scan_") as tmpdir:
+                tiff_path = Path(tmpdir) / "capture.tif"
+                last_exc: Exception | None = None
+                for attempt in range(1, _BUSY_RETRIES + 1):
+                    try:
+                        used_device = self.scanner.scan(
+                            destination=tiff_path,
+                            resolution_dpi=dpi,
+                            device_name=self.settings.device_name,
+                            mode="Color",
+                        )
+                        return load_rgb(tiff_path), used_device
+                    except ScannerError as exc:
+                        last_exc = exc
+                        if "busy" not in str(exc).lower() or attempt == _BUSY_RETRIES:
+                            raise
+                        logger.info("Scanner busy, retrying (%s/%s)", attempt, _BUSY_RETRIES)
+                        time.sleep(_BUSY_DELAY_S)
+                assert last_exc is not None
+                raise last_exc
+        finally:
+            self._device_lock.release()
+
+    # ---- Front sheet pipeline ----
+
+    def start_scan_front(self, batch_id: str, dpi: int | None = None) -> None:
+        batch = self.db.get_batch(batch_id)
+        if batch is None:
+            raise KeyError(f"Nie znaleziono wsadu {batch_id}")
+        resolved_dpi = dpi or int(batch["front_dpi"]) or self.settings.front_dpi
+        self._begin_job("scanning_front", f"Skanowanie awersu ({resolved_dpi} DPI)...")
+
+        def worker() -> None:
+            try:
+                rgb, _dev = self._scan_to_temp_tiff(resolved_dpi)
+                self._set_phase("processing", "Wykrywanie, prostowanie i zapis JPG 4:4:4...")
+                sheet_id, count = self._ingest_front_rgb(batch, rgb, resolved_dpi)
+                self._finish_job(
+                    ok=True,
+                    message=f"Zapisano arkusz {sheet_id} — wykryto {count} zdjęć",
+                    sheet_id=sheet_id,
+                    action="front",
+                )
+            except Exception as exc:
+                logger.exception("Front scan failed")
+                self._finish_job(ok=False, message=f"Błąd skanowania: {exc}", action="front")
+
+        threading.Thread(target=worker, name="scan-front", daemon=True).start()
+
+    def import_front_file(self, batch_id: str, source_path: Path, dpi: int | None = None) -> dict[str, Any]:
+        batch = self.db.get_batch(batch_id)
+        if batch is None:
+            raise KeyError(f"Nie znaleziono wsadu {batch_id}")
+        resolved_dpi = dpi or int(batch["front_dpi"]) or self.settings.front_dpi
+        with Image.open(source_path) as im:
+            im_dpi = im.info.get("dpi")
+            if dpi is None and im_dpi and im_dpi[0] >= 50:
+                resolved_dpi = int(round(im_dpi[0]))
+            rgb = np.asarray(im.convert("RGB"))
+        sheet_id, count = self._ingest_front_rgb(batch, rgb, resolved_dpi)
+        self._finish_job(
+            ok=True,
+            message=f"Zaimportowano arkusz {sheet_id} — wykryto {count} zdjęć",
+            sheet_id=sheet_id,
+            action="import",
+        )
+        return self.get_sheet_detail(sheet_id)
+
+    def _ingest_front_rgb(self, batch: dict[str, Any], rgb: np.ndarray, dpi: int) -> tuple[str, int]:
+        bdir = self.batch_dir(batch)
+        self.write_batch_yaml(batch)
+
+        sheet_num = self.db.next_sheet_number(batch["id"])
+        sheet_id = f"{batch['id']}_S{sheet_num:03d}"
+        height, width = rgb.shape[:2]
+
+        raw_rel = f"batches/{batch['slug']}/01_raw_sheets/{sheet_id}_front.jpg"
+        prev_rel = f"batches/{batch['slug']}/.thumbs/{sheet_id}_front_preview.jpg"
+
+        # Save raw sheet (full-chroma JPG) and preview in parallel while running OpenCV detection.
+        detector = OpenCvPhotoDetector(DetectorConfig(trim_margins=bool(batch["trim_margins"])))
+
+        with ThreadPoolExecutor(max_workers=4) as pool:
+            f_raw = pool.submit(
+                save_jpg_444,
+                rgb,
+                self.settings.data_dir / raw_rel,
+                quality=self.settings.raw_jpeg_quality,
+                dpi=dpi,
+            )
+            f_prev = pool.submit(
+                save_preview_jpg,
+                rgb,
+                self.settings.data_dir / prev_rel,
+                max_edge=1600,
+            )
+            regions = detector.detect(rgb)
+            f_raw.result()
+            f_prev.result()
+
+        created = now_iso()
+        self.db.create_sheet(
+            {
+                "id": sheet_id,
+                "batch_id": batch["id"],
+                "sheet_num": sheet_num,
+                "front_path": raw_rel,
+                "front_preview_path": prev_rel,
+                "front_width": width,
+                "front_height": height,
+                "front_dpi": dpi,
+                "created_at": created,
+            }
+        )
+
+        # Crop directly from the uncompressed in-memory RGB buffer — zero double JPEG loss!
+        def export_region(idx: int, region: DetectedRegion) -> dict[str, Any]:
+            photo_id = f"{sheet_id}_P{idx:02d}"
+            crop_rel = f"batches/{batch['slug']}/02_photos/{photo_id}.jpg"
+            thumb_rel = f"batches/{batch['slug']}/.thumbs/{photo_id}_thumb.jpg"
+            cropped = upright_crop(
+                rgb,
+                region.center_x,
+                region.center_y,
+                region.width,
+                region.height,
+                region.angle_deg,
+                0,
+            )
+            save_jpg_444(
+                cropped,
+                self.settings.data_dir / crop_rel,
+                quality=self.settings.crop_jpeg_quality,
+                dpi=dpi,
+            )
+            save_preview_jpg(cropped, self.settings.data_dir / thumb_rel, max_edge=700)
+            return {
+                "id": photo_id,
+                "batch_id": batch["id"],
+                "sheet_id": sheet_id,
+                "position": idx,
+                "center_x": region.center_x,
+                "center_y": region.center_y,
+                "width": region.width,
+                "height": region.height,
+                "angle_deg": region.angle_deg,
+                "quarter_turns": 0,
+                "crop_path": crop_rel,
+                "thumb_path": thumb_rel,
+                "created_at": created,
+                "updated_at": created,
+            }
+
+        with ThreadPoolExecutor(max_workers=min(6, max(1, len(regions)))) as pool:
+            photo_rows = list(pool.map(lambda pair: export_region(*pair), enumerate(regions, start=1)))
+
+        for row in photo_rows:
+            self.db.insert_photo(row)
+
+        return sheet_id, len(photo_rows)
+
+    # ---- Back sheet (Rewers) pipeline ----
+
+    def start_scan_back(
+        self,
+        sheet_id: str,
+        *,
+        flip_axis: str = "in_place",
+        dpi: int | None = None,
+    ) -> None:
+        sheet = self.db.get_sheet(sheet_id)
+        if sheet is None:
+            raise KeyError(f"Nie znaleziono arkusza {sheet_id}")
+        batch = self.db.get_batch(sheet["batch_id"])
+        assert batch is not None
+        resolved_dpi = dpi or self.settings.back_dpi
+        self._begin_job("scanning_back", f"Skanowanie rewersów dla {sheet_id} ({resolved_dpi} DPI)...")
+
+        def worker() -> None:
+            try:
+                rgb, _dev = self._scan_to_temp_tiff(resolved_dpi)
+                self._set_phase("processing", "Parowanie rewersów z awersami...")
+                paired_count = self._ingest_back_rgb(batch, sheet, rgb, resolved_dpi, flip_axis)
+                self._finish_job(
+                    ok=True,
+                    message=f"Sparowano {paired_count} rewersów dla arkusza {sheet_id}",
+                    sheet_id=sheet_id,
+                    action="back",
+                )
+            except Exception as exc:
+                logger.exception("Back scan failed")
+                self._finish_job(
+                    ok=False,
+                    message=f"Błąd skanowania rewersu: {exc}",
+                    sheet_id=sheet_id,
+                    action="back",
+                )
+
+        threading.Thread(target=worker, name="scan-back", daemon=True).start()
+
+    def _ingest_back_rgb(
+        self,
+        batch: dict[str, Any],
+        sheet: dict[str, Any],
+        rgb: np.ndarray,
+        dpi: int,
+        flip_axis: str,
+    ) -> int:
+        sheet_id = sheet["id"]
+        height, width = rgb.shape[:2]
+        raw_rel = f"batches/{batch['slug']}/01_raw_sheets/{sheet_id}_back.jpg"
+        prev_rel = f"batches/{batch['slug']}/.thumbs/{sheet_id}_back_preview.jpg"
+
+        # Never trim white margins on back sides so edge handwriting & stamps stay intact!
+        detector = OpenCvPhotoDetector(DetectorConfig(trim_margins=False))
+
+        with ThreadPoolExecutor(max_workers=3) as pool:
+            f_raw = pool.submit(
+                save_jpg_444,
+                rgb,
+                self.settings.data_dir / raw_rel,
+                quality=self.settings.back_jpeg_quality,
+                dpi=dpi,
+            )
+            f_prev = pool.submit(
+                save_preview_jpg,
+                rgb,
+                self.settings.data_dir / prev_rel,
+                max_edge=1400,
+            )
+            back_regions = detector.detect(rgb)
+            f_raw.result()
+            f_prev.result()
+
+        self.db.update_sheet_back(
+            sheet_id,
+            back_path=raw_rel,
+            back_preview_path=prev_rel,
+            back_width=width,
+            back_height=height,
+            back_dpi=dpi,
+            back_flip_axis=flip_axis,
+        )
+
+        front_photos = self.db.list_photos_for_sheet(sheet_id)
+        front_coords = [(p["id"], p["center_x"], p["center_y"]) for p in front_photos]
+        matched = pair_back_regions(
+            front_coords,
+            (sheet["front_width"], sheet["front_height"]),
+            back_regions,
+            (width, height),
+            flip_axis=flip_axis,
+        )
+
+        # Clear stale back links on this sheet before writing fresh matches.
+        matched_ids = {pid for pid, _ in matched}
+        for p in front_photos:
+            if p["id"] not in matched_ids and p["back_crop_path"]:
+                (self.settings.data_dir / p["back_crop_path"]).unlink(missing_ok=True)
+                if p["back_thumb_path"]:
+                    (self.settings.data_dir / p["back_thumb_path"]).unlink(missing_ok=True)
+                self.db.update_photo_back(
+                    p["id"],
+                    back_crop_path=None,
+                    back_thumb_path=None,
+                    back_center_x=None,
+                    back_center_y=None,
+                    back_width=None,
+                    back_height=None,
+                    back_angle_deg=None,
+                )
+
+        for photo_id, region in matched:
+            back_crop_rel = f"batches/{batch['slug']}/02_photos/{photo_id}_back.jpg"
+            back_thumb_rel = f"batches/{batch['slug']}/.thumbs/{photo_id}_back_thumb.jpg"
+            cropped = upright_crop(
+                rgb,
+                region.center_x,
+                region.center_y,
+                region.width,
+                region.height,
+                region.angle_deg,
+                0,
+            )
+            save_jpg_444(
+                cropped,
+                self.settings.data_dir / back_crop_rel,
+                quality=self.settings.back_jpeg_quality,
+                dpi=dpi,
+            )
+            save_preview_jpg(cropped, self.settings.data_dir / back_thumb_rel, max_edge=600)
+            self.db.update_photo_back(
+                photo_id,
+                back_crop_path=back_crop_rel,
+                back_thumb_path=back_thumb_rel,
+                back_center_x=region.center_x,
+                back_center_y=region.center_y,
+                back_width=region.width,
+                back_height=region.height,
+                back_angle_deg=region.angle_deg,
+            )
+
+        return len(matched)
+
+    # ---- Manual crop edits, rotations, redetect, delete ----
+
+    def _reexport_photo(self, photo: dict[str, Any], sheet: dict[str, Any]) -> None:
+        rgb = load_rgb(self.settings.data_dir / sheet["front_path"])
+        cropped = upright_crop(
+            rgb,
+            photo["center_x"],
+            photo["center_y"],
+            photo["width"],
+            photo["height"],
+            photo["angle_deg"],
+            photo["quarter_turns"],
+        )
+        save_jpg_444(
+            cropped,
+            self.settings.data_dir / photo["crop_path"],
+            quality=self.settings.crop_jpeg_quality,
+            dpi=sheet["front_dpi"],
+        )
+        save_preview_jpg(cropped, self.settings.data_dir / photo["thumb_path"], max_edge=700)
+
+    def update_photo(
+        self,
+        photo_id: str,
+        *,
+        center_x: float | None = None,
+        center_y: float | None = None,
+        width: float | None = None,
+        height: float | None = None,
+        angle_deg: float | None = None,
+        quarter_turns: int | None = None,
+    ) -> dict[str, Any]:
+        photo = self.db.get_photo(photo_id)
+        if photo is None:
+            raise KeyError(f"Nie znaleziono zdjęcia {photo_id}")
+        sheet = self.db.get_sheet(photo["sheet_id"])
+        assert sheet is not None
+        updated = self.db.update_photo_geometry(
+            photo_id,
+            center_x=center_x if center_x is not None else photo["center_x"],
+            center_y=center_y if center_y is not None else photo["center_y"],
+            width=max(20.0, width) if width is not None else photo["width"],
+            height=max(20.0, height) if height is not None else photo["height"],
+            angle_deg=angle_deg if angle_deg is not None else photo["angle_deg"],
+            quarter_turns=quarter_turns if quarter_turns is not None else photo["quarter_turns"],
+        )
+        assert updated is not None
+        self._reexport_photo(updated, sheet)
+        return updated
+
+    def add_photo_region(
+        self,
+        sheet_id: str,
+        *,
+        center_x: float,
+        center_y: float,
+        width: float,
+        height: float,
+        angle_deg: float = 0.0,
+    ) -> dict[str, Any]:
+        sheet = self.db.get_sheet(sheet_id)
+        if sheet is None:
+            raise KeyError(f"Nie znaleziono arkusza {sheet_id}")
+        batch = self.db.get_batch(sheet["batch_id"])
+        assert batch is not None
+        pos = self.db.next_photo_position(sheet_id)
+        photo_id = f"{sheet_id}_P{pos:02d}"
+        crop_rel = f"batches/{batch['slug']}/02_photos/{photo_id}.jpg"
+        thumb_rel = f"batches/{batch['slug']}/.thumbs/{photo_id}_thumb.jpg"
+        created = now_iso()
+        photo = {
+            "id": photo_id,
+            "batch_id": batch["id"],
+            "sheet_id": sheet_id,
+            "position": pos,
+            "center_x": center_x,
+            "center_y": center_y,
+            "width": max(40.0, width),
+            "height": max(40.0, height),
+            "angle_deg": angle_deg,
+            "quarter_turns": 0,
+            "crop_path": crop_rel,
+            "thumb_path": thumb_rel,
+            "created_at": created,
+            "updated_at": created,
+        }
+        self._reexport_photo(photo, sheet)
+        self.db.insert_photo(photo)
+        created_row = self.db.get_photo(photo_id)
+        assert created_row is not None
+        return created_row
+
+    def delete_photo(self, photo_id: str) -> None:
+        photo = self.db.get_photo(photo_id)
+        if photo is None:
+            return
+        for key in ("crop_path", "thumb_path", "back_crop_path", "back_thumb_path"):
+            rel = photo.get(key)
+            if rel:
+                (self.settings.data_dir / rel).unlink(missing_ok=True)
+        self.db.delete_photo(photo_id)
+
+    def redetect_sheet(self, sheet_id: str, *, trim_margins: bool | None = None) -> dict[str, Any]:
+        sheet = self.db.get_sheet(sheet_id)
+        if sheet is None:
+            raise KeyError(f"Nie znaleziono arkusza {sheet_id}")
+        batch = self.db.get_batch(sheet["batch_id"])
+        assert batch is not None
+        use_trim = bool(batch["trim_margins"]) if trim_margins is None else trim_margins
+
+        # Remove existing photos for this sheet first.
+        for existing in self.db.list_photos_for_sheet(sheet_id):
+            self.delete_photo(existing["id"])
+
+        rgb = load_rgb(self.settings.data_dir / sheet["front_path"])
+        detector = OpenCvPhotoDetector(DetectorConfig(trim_margins=use_trim))
+        regions = detector.detect(rgb)
+        created = now_iso()
+
+        for idx, region in enumerate(regions, start=1):
+            photo_id = f"{sheet_id}_P{idx:02d}"
+            crop_rel = f"batches/{batch['slug']}/02_photos/{photo_id}.jpg"
+            thumb_rel = f"batches/{batch['slug']}/.thumbs/{photo_id}_thumb.jpg"
+            cropped = upright_crop(
+                rgb,
+                region.center_x,
+                region.center_y,
+                region.width,
+                region.height,
+                region.angle_deg,
+                0,
+            )
+            save_jpg_444(
+                cropped,
+                self.settings.data_dir / crop_rel,
+                quality=self.settings.crop_jpeg_quality,
+                dpi=sheet["front_dpi"],
+            )
+            save_preview_jpg(cropped, self.settings.data_dir / thumb_rel, max_edge=700)
+            self.db.insert_photo(
+                {
+                    "id": photo_id,
+                    "batch_id": batch["id"],
+                    "sheet_id": sheet_id,
+                    "position": idx,
+                    "center_x": region.center_x,
+                    "center_y": region.center_y,
+                    "width": region.width,
+                    "height": region.height,
+                    "angle_deg": region.angle_deg,
+                    "quarter_turns": 0,
+                    "crop_path": crop_rel,
+                    "thumb_path": thumb_rel,
+                    "created_at": created,
+                    "updated_at": created,
+                }
+            )
+        return self.get_sheet_detail(sheet_id)
+
+    def delete_sheet(self, sheet_id: str) -> None:
+        sheet = self.db.get_sheet(sheet_id)
+        if sheet is None:
+            return
+        for p in self.db.list_photos_for_sheet(sheet_id):
+            self.delete_photo(p["id"])
+        for key in ("front_path", "front_preview_path", "back_path", "back_preview_path"):
+            rel = sheet.get(key)
+            if rel:
+                (self.settings.data_dir / rel).unlink(missing_ok=True)
+        self.db.delete_sheet(sheet_id)
+
+    def get_sheet_detail(self, sheet_id: str) -> dict[str, Any]:
+        sheet = self.db.get_sheet(sheet_id)
+        if sheet is None:
+            raise KeyError(f"Nie znaleziono arkusza {sheet_id}")
+        photos = self.db.list_photos_for_sheet(sheet_id)
+        return {**sheet, "photos": photos}

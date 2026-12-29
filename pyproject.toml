@@ -1,0 +1,26 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "photo-archive"
+version = "0.1.0"
+description = "High-throughput flatbed photo scanning factory with auto-split, deskew, back-side pairing, and AI-ready batch structure."
+requires-python = ">=3.12"
+dependencies = [
+  "fastapi>=0.115",
+  "numpy>=2.1",
+  "opencv-python-headless>=4.10",
+  "pillow>=11.0",
+  "pydantic-settings>=2.6",
+  "python-multipart>=0.0.12",
+  "pyyaml>=6.0",
+  "uvicorn[standard]>=0.32",
+]
+
+[project.scripts]
+photo-archive = "photo_archive.__main__:main"
+
+[tool.setuptools.packages.find]
+where = ["src"]
+include = ["photo_archive*"]
