@@ -239,7 +239,7 @@ class OpenCvPhotoDetector:
 
     def _foreground_mask(self, gray: np.ndarray) -> tuple[np.ndarray, float]:
         height, width = gray.shape
-        band = max(2, int(round(min(height, width) * self._config.border_fraction)))
+        band = max(4, int(round(min(height, width) * 0.04)))
         border = np.concatenate(
             [
                 gray[:band, :].ravel(),
@@ -248,16 +248,18 @@ class OpenCvPhotoDetector:
                 gray[:, -band:].ravel(),
             ]
         )
-        tolerance = int(
-            max(
-                self._config.min_tolerance,
-                min(self._config.max_tolerance, float(border.std()) * 2 + 8),
-            )
-        )
         best_mask: np.ndarray | None = None
         best_level = float(np.median(border))
         best_score: tuple[int, float] | None = None
         for level in _lid_levels(border):
+            near = border[np.abs(border.astype(np.float32) - level) <= 30.0]
+            local_std = float(near.std()) if near.size > 10 else 6.0
+            tolerance = int(
+                max(
+                    self._config.min_tolerance,
+                    min(26, local_std * 2.5 + 10),
+                )
+            )
             mask = self._flood_foreground(gray, level, tolerance)
             score = _region_score(self._regions(mask))
             if best_score is None or score > best_score:
@@ -286,20 +288,28 @@ class OpenCvPhotoDetector:
             )
         background = mask[1:-1, 1:-1]
         foreground = np.where(background == 0, 255, 0).astype(np.uint8)
-        kernel = _odd_size(min(height, width) * 0.008)
+        # Keep close kernel tight so closely spaced prints (~2-3 mm apart) never merge.
+        kernel = _odd_size(min(height, width) * 0.003)
         closed = cv2.morphologyEx(
             foreground,
             cv2.MORPH_CLOSE,
             cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (kernel, kernel)),
         )
-        open_size = _odd_size(max(3, kernel // 3))
+        open_size = _odd_size(max(3, kernel))
         opened = cv2.morphologyEx(
             closed,
             cv2.MORPH_OPEN,
             cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (open_size, open_size)),
         )
         frame = max(2, int(round(min(height, width) * self._config.bezel_fraction)))
-        return _clear_thin_border(opened, frame)
+        cleaned = _clear_thin_border(opened, frame)
+        # When scanning against a dark backdrop (e.g. A4 black bristol on a wider white bed),
+        # thin strips of exposed white lid along the bed rim (<= 4.5% deep) can touch a print
+        # near the edge. Clear only thin edge runs; real prints extend much deeper (> 20%).
+        if level < 100.0:
+            lid_rim = max(frame, int(round(min(height, width) * 0.06)))
+            cleaned = _clear_thin_border(cleaned, lid_rim)
+        return cleaned
 
     def _regions(
         self, foreground: np.ndarray, *, min_fill_ratio: float | None = None
@@ -457,18 +467,22 @@ def _downscale(image: np.ndarray, max_edge: int) -> tuple[np.ndarray, float, flo
 def _border_seeds(gray: np.ndarray, median: float, tolerance: int) -> list[tuple[int, int]]:
     height, width = gray.shape
     step = max(4, min(height, width) // 80)
+    # Sample both the outer rim and inset rings (2%, 4%) so an A4 black bristol
+    # sitting inside a slightly wider white lid is always seeded reliably.
+    offsets = sorted({0, max(2, int(min(height, width) * 0.02)), max(4, int(min(height, width) * 0.04))})
     seeds: list[tuple[int, int]] = []
 
     def consider(x: int, y: int) -> None:
-        if abs(int(gray[y, x]) - median) <= tolerance + 2:
+        if 0 <= x < width and 0 <= y < height and abs(int(gray[y, x]) - median) <= tolerance + 2:
             seeds.append((x, y))
 
-    for x in range(0, width, step):
-        consider(x, 0)
-        consider(x, height - 1)
-    for y in range(0, height, step):
-        consider(0, y)
-        consider(width - 1, y)
+    for off in offsets:
+        for x in range(off, width - off, step):
+            consider(x, off)
+            consider(x, height - 1 - off)
+        for y in range(off, height - off, step):
+            consider(off, y)
+            consider(width - 1 - off, y)
     if seeds:
         return seeds
     return [(0, 0), (width - 1, 0), (0, height - 1), (width - 1, height - 1)]
@@ -477,15 +491,17 @@ def _border_seeds(gray: np.ndarray, median: float, tolerance: int) -> list[tuple
 def _lid_levels(border: np.ndarray) -> list[float]:
     median = float(np.median(border))
     levels = [median]
-    gap = 15
+    gap = 20
     low = border[border < median - gap]
     high = border[border > median + gap]
-    enough = 0.12 * border.size
-    if low.size <= enough or high.size <= enough:
-        return levels
-    for extra in (float(np.median(low)), float(np.median(high))):
-        if all(abs(extra - level) > 12 for level in levels):
-            levels.append(extra)
+    enough = 0.06 * border.size
+    # Evaluate dark and light halves independently so a white scanner rim (median ~240)
+    # never hides a black bristol backdrop (intensity ~45).
+    for subset in (low, high):
+        if subset.size > enough:
+            extra = float(np.median(subset))
+            if all(abs(extra - level) > 15 for level in levels):
+                levels.append(extra)
     return levels
 
 
