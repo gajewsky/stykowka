@@ -1,0 +1,99 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="theme-color" content="#0f0e0c">
+  <meta name="apple-mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+  <title>Stykówka — Phone Remote</title>
+  <link rel="stylesheet" href="/static/style.css">
+</head>
+<body class="remote-body">
+  <div class="remote-shell">
+    <header class="remote-topbar">
+      <div class="brand">
+        <span class="brand-mark" aria-hidden="true">
+          <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round">
+            <rect x="3" y="3" width="18" height="18" rx="2.5"/>
+            <line x1="3" y1="9" x2="21" y2="9"/>
+            <line x1="3" y1="15" x2="21" y2="15"/>
+            <line x1="12" y1="3" x2="12" y2="21"/>
+          </svg>
+        </span>
+        <span class="brand-name remote-brand-name">Stykówka</span>
+      </div>
+
+      <div class="remote-top-actions">
+        <button id="rm-wake" class="icon-btn" title="Keep screen awake" aria-label="Keep screen awake" aria-pressed="false">
+          <svg viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round">
+            <circle cx="12" cy="12" r="4"/><path d="M12 2v2"/><path d="M12 20v2"/><path d="m4.93 4.93 1.41 1.41"/><path d="m17.66 17.66 1.41 1.41"/><path d="M2 12h2"/><path d="M20 12h2"/><path d="m6.34 17.66-1.41 1.41"/><path d="m19.07 4.93-1.41 1.41"/>
+          </svg>
+        </button>
+        <button id="rm-sound" class="icon-btn" title="Completion chime" aria-label="Toggle sound"></button>
+        <a href="/" class="btn btn-surface remote-desk-link" aria-label="Open full desk view">Desk</a>
+      </div>
+    </header>
+
+    <section class="remote-status-row" aria-label="Scanner and batch">
+      <div id="rm-scanner-pill" class="status-pill status-idle">
+        <span class="status-dot" aria-hidden="true"></span>
+        <span id="rm-scanner-text">Checking scanner…</span>
+      </div>
+      <span id="rm-stats" class="counter-chip">0 photos</span>
+    </section>
+
+    <section class="remote-batch-bar">
+      <label class="sr-only" for="rm-batch">Active batch</label>
+      <select id="rm-batch" class="remote-batch-select"></select>
+    </section>
+
+    <div id="rm-toast" class="toast hidden" role="status" aria-live="polite"></div>
+
+    <section class="remote-preview" aria-label="Latest scanned sheet">
+      <div class="remote-preview-head">
+        <div>
+          <h1 id="rm-sheet-id" class="remote-sheet-heading">Ready to scan</h1>
+          <p id="rm-sheet-meta" class="remote-sheet-meta">Place 3–4 prints on the bed with black bristol and tap Scan front.</p>
+        </div>
+        <span id="rm-count-badge" class="remote-count-badge hidden"></span>
+      </div>
+      <div id="rm-strip" class="remote-strip"></div>
+    </section>
+
+    <section class="remote-deck" aria-label="Scan triggers">
+      <button id="rm-scan-front" class="remote-trigger-primary" disabled>
+        <span class="remote-trigger-icon" aria-hidden="true">
+          <svg viewBox="0 0 24 24" width="26" height="26" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+            <path d="M3 7V5a2 2 0 0 1 2-2h2"/><path d="M17 3h2a2 2 0 0 1 2 2v2"/><path d="M21 17v2a2 2 0 0 1-2 2h-2"/><path d="M7 21H5a2 2 0 0 1-2-2v-2"/><line x1="5" y1="12" x2="19" y2="12"/>
+          </svg>
+        </span>
+        <span class="remote-trigger-copy">
+          <span id="rm-front-title" class="remote-trigger-title">Scan front</span>
+          <span id="rm-front-meta" class="remote-trigger-meta">600 DPI · JPG 4:4:4</span>
+        </span>
+      </button>
+
+      <div class="remote-deck-secondary">
+        <button id="rm-scan-back" class="remote-trigger-secondary" disabled>
+          <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round">
+            <path d="M21 12a9 9 0 0 0-9-9 9.75 9.75 0 0 0-6.74 2.74L3 8"/><path d="M3 3v5h5"/><path d="M3 12a9 9 0 0 0 9 9 9.75 9.75 0 0 0 6.74-2.74L21 16"/><path d="M16 16h5v5"/>
+          </svg>
+          <span class="remote-back-copy">
+            <span class="remote-back-title">Scan backs</span>
+            <span id="rm-back-meta" class="remote-back-meta">300 DPI</span>
+          </span>
+        </button>
+
+        <div id="rm-dpi-segmented" class="segmented remote-dpi" role="radiogroup" aria-label="Resolution">
+          <button type="button" class="seg-btn" data-dpi="300">300</button>
+          <button type="button" class="seg-btn active" data-dpi="600">600</button>
+          <button type="button" class="seg-btn" data-dpi="1200">1200</button>
+        </div>
+      </div>
+    </section>
+  </div>
+
+  <script src="/static/remote.js"></script>
+</body>
+</html>

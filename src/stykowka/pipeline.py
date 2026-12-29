@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import logging
+import os
 import tempfile
 import threading
 import time
@@ -20,10 +21,13 @@ from stykowka.detector import (
     DetectedRegion,
     DetectorConfig,
     OpenCvPhotoDetector,
+    apply_quarter_turns,
+    crop_rotated_rect,
     pair_back_regions,
     resize_max_edge,
     upright_crop,
 )
+from stykowka.orient import PhotoOrientator
 from stykowka.scanner import SaneScanner, ScannerDevice, ScannerError
 
 logger = logging.getLogger(__name__)
@@ -76,6 +80,10 @@ class FactoryEngine:
         self.settings = settings
         self.db = db
         self.scanner = scanner or SaneScanner()
+        self.orientator = PhotoOrientator(
+            settings.resolved_orient_model_path,
+            min_confidence=settings.orient_min_confidence,
+        )
         self._state_lock = threading.Lock()
         self._device_lock = threading.Lock()
         self._probe_cache: tuple[float, bool, str, list[ScannerDevice]] | None = None
@@ -85,6 +93,8 @@ class FactoryEngine:
         self._phase_started_at: float | None = None
         self._last_event_id: int = 0
         self._last_ok: bool | None = None
+        self._last_warning: bool = False
+        self._last_photo_count: int | None = None
         self._last_message: str = ""
         self._last_sheet_id: str | None = None
         self._last_action: str | None = None  # front | back | import
@@ -114,13 +124,21 @@ class FactoryEngine:
             "location_hint": batch["location_hint"],
             "people": people,
             "trim_margins": bool(batch["trim_margins"]),
+            "auto_orient": bool(batch.get("auto_orient", 1)),
             "front_dpi": int(batch["front_dpi"]),
             "created_at": batch["created_at"],
         }
-        (bdir / "batch.yaml").write_text(
+        yaml_path = bdir / "batch.yaml"
+        tmp_path = bdir / ".batch.yaml.tmp"
+        tmp_path.write_text(
             yaml.safe_dump(payload, allow_unicode=True, sort_keys=False),
             encoding="utf-8",
         )
+        try:
+            os.chmod(tmp_path, 0o644)
+        except OSError:
+            pass
+        tmp_path.replace(yaml_path)
 
     def create_batch(self, **kwargs: Any) -> dict[str, Any]:
         batch = self.db.create_batch(**kwargs)
@@ -177,8 +195,11 @@ class FactoryEngine:
                 "scanner_found": found,
                 "scanner_message": scanner_msg,
                 "devices": [{"name": d.name, "description": d.description} for d in devices],
+                "auto_orient_available": self.orientator.available,
                 "last_event_id": self._last_event_id,
                 "last_ok": self._last_ok,
+                "last_warning": self._last_warning,
+                "last_photo_count": self._last_photo_count,
                 "last_message": self._last_message,
                 "last_sheet_id": self._last_sheet_id,
                 "last_action": self._last_action,
@@ -205,6 +226,8 @@ class FactoryEngine:
         message: str,
         sheet_id: str | None = None,
         action: str | None = None,
+        photo_count: int | None = None,
+        warning: bool = False,
     ) -> None:
         with self._state_lock:
             self._phase = "idle"
@@ -212,6 +235,8 @@ class FactoryEngine:
             self._phase_started_at = None
             self._last_event_id += 1
             self._last_ok = ok
+            self._last_warning = warning
+            self._last_photo_count = photo_count
             self._last_message = message
             if sheet_id is not None:
                 self._last_sheet_id = sheet_id
@@ -260,9 +285,17 @@ class FactoryEngine:
                 rgb, _dev = self._scan_to_temp_tiff(resolved_dpi)
                 self._set_phase("processing", "Detecting, straightening, and saving JPG 4:4:4…")
                 sheet_id, count = self._ingest_front_rgb(batch, rgb, resolved_dpi)
+                warn = count == 0
+                msg = (
+                    f"Saved sheet {sheet_id} — no photos detected! Check lid or use Edit crops."
+                    if warn
+                    else f"Saved sheet {sheet_id} — detected {count} {'photo' if count == 1 else 'photos'}"
+                )
                 self._finish_job(
                     ok=True,
-                    message=f"Saved sheet {sheet_id} — detected {count} {'photo' if count == 1 else 'photos'}",
+                    warning=warn,
+                    photo_count=count,
+                    message=msg,
                     sheet_id=sheet_id,
                     action="front",
                 )
@@ -283,9 +316,16 @@ class FactoryEngine:
                 resolved_dpi = int(round(im_dpi[0]))
             rgb = np.asarray(im.convert("RGB"))
         sheet_id, count = self._ingest_front_rgb(batch, rgb, resolved_dpi)
+        warn = count == 0
         self._finish_job(
             ok=True,
-            message=f"Imported sheet {sheet_id} — detected {count} {'photo' if count == 1 else 'photos'}",
+            warning=warn,
+            photo_count=count,
+            message=(
+                f"Imported sheet {sheet_id} — no photos detected"
+                if warn
+                else f"Imported sheet {sheet_id} — detected {count} {'photo' if count == 1 else 'photos'}"
+            ),
             sheet_id=sheet_id,
             action="import",
         )
@@ -339,19 +379,26 @@ class FactoryEngine:
         )
 
         # Crop directly from the uncompressed in-memory RGB buffer — zero double JPEG loss!
+        use_auto_orient = bool(batch.get("auto_orient", 1)) and self.orientator.available
+
         def export_region(idx: int, region: DetectedRegion) -> dict[str, Any]:
             photo_id = f"{sheet_id}_P{idx:02d}"
             crop_rel = f"batches/{batch['slug']}/02_photos/{photo_id}.jpg"
             thumb_rel = f"batches/{batch['slug']}/.thumbs/{photo_id}_thumb.jpg"
-            cropped = upright_crop(
+            cropped = crop_rotated_rect(
                 rgb,
                 region.center_x,
                 region.center_y,
                 region.width,
                 region.height,
                 region.angle_deg,
-                0,
             )
+            quarter_turns = 0
+            if use_auto_orient:
+                pred = self.orientator.predict(cropped)
+                quarter_turns = pred.quarter_turns
+                if quarter_turns:
+                    cropped = apply_quarter_turns(cropped, quarter_turns)
             save_jpg_444(
                 cropped,
                 self.settings.data_dir / crop_rel,
@@ -369,7 +416,7 @@ class FactoryEngine:
                 "width": region.width,
                 "height": region.height,
                 "angle_deg": region.angle_deg,
-                "quarter_turns": 0,
+                "quarter_turns": quarter_turns,
                 "crop_path": crop_rel,
                 "thumb_path": thumb_rel,
                 "created_at": created,
@@ -406,9 +453,16 @@ class FactoryEngine:
                 rgb, _dev = self._scan_to_temp_tiff(resolved_dpi)
                 self._set_phase("processing", "Pairing back scans with front photos…")
                 paired_count = self._ingest_back_rgb(batch, sheet, rgb, resolved_dpi, flip_axis)
+                warn = paired_count == 0
                 self._finish_job(
                     ok=True,
-                    message=f"Paired {paired_count} {'back' if paired_count == 1 else 'backs'} for sheet {sheet_id}",
+                    warning=warn,
+                    photo_count=paired_count,
+                    message=(
+                        f"Scanned backs for {sheet_id} — paired 0 backs! Check flip mode or placement."
+                        if warn
+                        else f"Paired {paired_count} {'back' if paired_count == 1 else 'backs'} for sheet {sheet_id}"
+                    ),
                     sheet_id=sheet_id,
                     action="back",
                 )
@@ -646,19 +700,26 @@ class FactoryEngine:
         regions = detector.detect(rgb)
         created = now_iso()
 
+        use_auto_orient = bool(batch.get("auto_orient", 1)) and self.orientator.available
+
         for idx, region in enumerate(regions, start=1):
             photo_id = f"{sheet_id}_P{idx:02d}"
             crop_rel = f"batches/{batch['slug']}/02_photos/{photo_id}.jpg"
             thumb_rel = f"batches/{batch['slug']}/.thumbs/{photo_id}_thumb.jpg"
-            cropped = upright_crop(
+            cropped = crop_rotated_rect(
                 rgb,
                 region.center_x,
                 region.center_y,
                 region.width,
                 region.height,
                 region.angle_deg,
-                0,
             )
+            quarter_turns = 0
+            if use_auto_orient:
+                pred = self.orientator.predict(cropped)
+                quarter_turns = pred.quarter_turns
+                if quarter_turns:
+                    cropped = apply_quarter_turns(cropped, quarter_turns)
             save_jpg_444(
                 cropped,
                 self.settings.data_dir / crop_rel,
@@ -677,7 +738,7 @@ class FactoryEngine:
                     "width": region.width,
                     "height": region.height,
                     "angle_deg": region.angle_deg,
-                    "quarter_turns": 0,
+                    "quarter_turns": quarter_turns,
                     "crop_path": crop_rel,
                     "thumb_path": thumb_rel,
                     "created_at": created,
@@ -685,6 +746,52 @@ class FactoryEngine:
                 }
             )
         return self.get_sheet_detail(sheet_id)
+
+    def auto_orient_sheet(self, sheet_id: str) -> dict[str, Any]:
+        if not self.orientator.available:
+            raise RuntimeError("Auto-orientation model is not available on this server")
+        sheet = self.db.get_sheet(sheet_id)
+        if sheet is None:
+            raise KeyError(f"Sheet {sheet_id} not found")
+        photos = self.db.list_photos_for_sheet(sheet_id)
+        if not photos:
+            return {**self.get_sheet_detail(sheet_id), "rotated_count": 0}
+        rgb = load_rgb(self.settings.data_dir / sheet["front_path"])
+        rotated_count = 0
+
+        for photo in photos:
+            base = crop_rotated_rect(
+                rgb,
+                photo["center_x"],
+                photo["center_y"],
+                photo["width"],
+                photo["height"],
+                photo["angle_deg"],
+            )
+            pred = self.orientator.predict(base)
+            target_turns = pred.quarter_turns
+            if target_turns != (photo["quarter_turns"] % 4):
+                rotated_count += 1
+                updated = self.db.update_photo_geometry(
+                    photo["id"],
+                    center_x=photo["center_x"],
+                    center_y=photo["center_y"],
+                    width=photo["width"],
+                    height=photo["height"],
+                    angle_deg=photo["angle_deg"],
+                    quarter_turns=target_turns,
+                )
+                assert updated is not None
+                cropped = apply_quarter_turns(base, target_turns)
+                save_jpg_444(
+                    cropped,
+                    self.settings.data_dir / updated["crop_path"],
+                    quality=self.settings.crop_jpeg_quality,
+                    dpi=sheet["front_dpi"],
+                )
+                save_preview_jpg(cropped, self.settings.data_dir / updated["thumb_path"], max_edge=700)
+
+        return {**self.get_sheet_detail(sheet_id), "rotated_count": rotated_count}
 
     def rotate_all_photos(self, sheet_id: str, delta_turns: int = 1) -> dict[str, Any]:
         sheet = self.db.get_sheet(sheet_id)

@@ -23,6 +23,7 @@ CREATE TABLE IF NOT EXISTS batches (
     location_hint TEXT NOT NULL DEFAULT '',
     people_hint TEXT NOT NULL DEFAULT '',
     trim_margins INTEGER NOT NULL DEFAULT 1,
+    auto_orient INTEGER NOT NULL DEFAULT 1,
     front_dpi INTEGER NOT NULL DEFAULT 600,
     created_at TEXT NOT NULL
 );
@@ -112,6 +113,8 @@ class FactoryDB:
             cols = {row["name"] for row in conn.execute("PRAGMA table_info(batches)").fetchall()}
             if "people_hint" not in cols:
                 conn.execute("ALTER TABLE batches ADD COLUMN people_hint TEXT NOT NULL DEFAULT ''")
+            if "auto_orient" not in cols:
+                conn.execute("ALTER TABLE batches ADD COLUMN auto_orient INTEGER NOT NULL DEFAULT 1")
 
     def list_batches(self) -> list[dict[str, Any]]:
         with self.connect() as conn:
@@ -151,6 +154,7 @@ class FactoryDB:
         location_hint: str = "",
         people_hint: str = "",
         trim_margins: bool = True,
+        auto_orient: bool = True,
         front_dpi: int = 600,
     ) -> dict[str, Any]:
         with self.connect() as conn:
@@ -165,8 +169,8 @@ class FactoryDB:
             created = now_iso()
             conn.execute(
                 """
-                INSERT INTO batches (id, slug, name, description, era_hint, location_hint, people_hint, trim_margins, front_dpi, created_at)
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                INSERT INTO batches (id, slug, name, description, era_hint, location_hint, people_hint, trim_margins, auto_orient, front_dpi, created_at)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 """,
                 (
                     batch_id,
@@ -177,6 +181,7 @@ class FactoryDB:
                     location_hint.strip(),
                     people_hint.strip(),
                     1 if trim_margins else 0,
+                    1 if auto_orient else 0,
                     front_dpi,
                     created,
                 ),
@@ -195,6 +200,7 @@ class FactoryDB:
         location_hint: str | None = None,
         people_hint: str | None = None,
         trim_margins: bool | None = None,
+        auto_orient: bool | None = None,
         front_dpi: int | None = None,
     ) -> dict[str, Any] | None:
         existing = self.get_batch(batch_id)
@@ -204,7 +210,7 @@ class FactoryDB:
             conn.execute(
                 """
                 UPDATE batches
-                SET name = ?, description = ?, era_hint = ?, location_hint = ?, people_hint = ?, trim_margins = ?, front_dpi = ?
+                SET name = ?, description = ?, era_hint = ?, location_hint = ?, people_hint = ?, trim_margins = ?, auto_orient = ?, front_dpi = ?
                 WHERE id = ?
                 """,
                 (
@@ -214,6 +220,7 @@ class FactoryDB:
                     location_hint.strip() if location_hint is not None else existing["location_hint"],
                     people_hint.strip() if people_hint is not None else existing["people_hint"],
                     (1 if trim_margins else 0) if trim_margins is not None else existing["trim_margins"],
+                    (1 if auto_orient else 0) if auto_orient is not None else existing["auto_orient"],
                     front_dpi if front_dpi is not None else existing["front_dpi"],
                     batch_id,
                 ),

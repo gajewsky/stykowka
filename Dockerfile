@@ -2,12 +2,15 @@ FROM python:3.12-slim-bookworm
 
 ARG INSTALL_EPSONSCAN2=1
 ARG EPSONSCAN2_URL="https://download3.ebz.epson.net/dsc/f/03/00/17/08/12/9f3fec0ae80aa5c36f5170377ebcc38c93251e23/epsonscan2-bundle-6.7.80.0.x86_64.deb.tar.gz"
+ARG INSTALL_ORIENT_MODEL=1
+ARG ORIENT_MODEL_URL="https://huggingface.co/DuarteBarbosa/deep-image-orientation-detection/resolve/main/orientation_model_v2_0.9882.onnx"
 
 ENV PYTHONDONTWRITEBYTECODE=1 \
     PYTHONUNBUFFERED=1 \
     STYKOWKA_HOST=0.0.0.0 \
     STYKOWKA_PORT=8080 \
-    STYKOWKA_DATA_DIR=/data
+    STYKOWKA_DATA_DIR=/data \
+    STYKOWKA_ORIENT_MODEL_PATH=/app/models/orientation_model_v2_0.9882.onnx
 
 RUN apt-get update && apt-get install -y --no-install-recommends \
         ca-certificates \
@@ -33,6 +36,10 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
             /tmp/epson/epsonscan2-bundle-*/core/*.deb \
             /tmp/epson/epsonscan2-bundle-*/plugins/*.deb && \
         rm -rf /tmp/epson; \
+    fi \
+    && if [ "$INSTALL_ORIENT_MODEL" = "1" ]; then \
+        mkdir -p /app/models && \
+        curl -fsSL -o /app/models/orientation_model_v2_0.9882.onnx "$ORIENT_MODEL_URL"; \
     fi \
     && sed -i 's/^v4l$/#v4l/' /etc/sane.d/dll.conf \
     && rm -rf /var/lib/apt/lists/*

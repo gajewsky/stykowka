@@ -4,17 +4,19 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "stykowka"
-version = "0.2.0"
+version = "0.3.0"
 description = "Stykówka — taśma produkcyjna do masowego skanowania starych odbitek z auto-cięciem, prostowaniem, parowaniem rewersów i bazą pod AI."
 requires-python = ">=3.12"
 dependencies = [
   "fastapi>=0.115",
   "numpy>=2.1",
+  "onnxruntime>=1.20",
   "opencv-python-headless>=4.10",
   "pillow>=11.0",
   "pydantic-settings>=2.6",
   "python-multipart>=0.0.12",
   "pyyaml>=6.0",
+  "segno>=1.6",
   "uvicorn[standard]>=0.32",
 ]
 

@@ -51,6 +51,12 @@
         <span id="stats-batch" class="counter-chip">0 photos</span>
         <span id="stats-total" class="counter-chip counter-muted">Total 0</span>
       </div>
+      <button id="btn-remote" class="btn btn-surface btn-remote" title="Open phone remote control" aria-label="Phone remote">
+        <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round">
+          <rect x="6" y="2" width="12" height="20" rx="2.5"/><line x1="12" y1="18" x2="12.01" y2="18"/>
+        </svg>
+        <span>Remote</span>
+      </button>
       <button id="btn-sound" class="icon-btn" title="Completion chime" aria-label="Toggle sound"></button>
     </div>
   </header>
@@ -125,6 +131,12 @@
           </div>
 
           <div id="sheet-actions" class="table-actions hidden">
+            <button id="btn-auto-orient" class="btn btn-surface" title="Automatically orient all photos on this sheet upright">
+              <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round">
+                <path d="M12 3v18"/><path d="m8 7 4-4 4 4"/><rect x="4" y="13" width="16" height="6" rx="1.5"/>
+              </svg>
+              <span>Auto-orient</span>
+            </button>
             <button id="btn-rotate-all" class="btn btn-surface" title="Rotate all photos on this sheet 90° clockwise">
               <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round">
                 <path d="M21 12a9 9 0 1 1-9-9c2.52 0 4.93 1 6.74 2.74L21 8"/><path d="M21 3v5h-5"/>
@@ -216,10 +228,16 @@
               <option value="300">300 DPI (quick preview)</option>
             </select>
           </label>
-          <label class="field-check">
-            <input id="f-batch-trim" type="checkbox" checked>
-            <span>Trim thin white margins</span>
-          </label>
+          <div class="field-checks">
+            <label class="field-check">
+              <input id="f-batch-trim" type="checkbox" checked>
+              <span>Trim thin white margins</span>
+            </label>
+            <label class="field-check">
+              <input id="f-batch-orient" type="checkbox" checked>
+              <span>Auto-orient prints (0/90/180/270°)</span>
+            </label>
+          </div>
         </div>
         <div class="modal-foot">
           <button type="button" id="btn-cancel-batch" class="btn btn-ghost">Cancel</button>
@@ -251,6 +269,31 @@
       </div>
       <div class="editor-stage">
         <canvas id="editor-canvas"></canvas>
+      </div>
+    </div>
+  </div>
+
+  <!-- Phone Remote QR modal -->
+  <div id="modal-remote" class="modal hidden" role="dialog" aria-modal="true" aria-labelledby="modal-remote-title">
+    <div class="modal-panel modal-remote-panel">
+      <div class="modal-head">
+        <div>
+          <h2 id="modal-remote-title">Phone remote</h2>
+          <p class="modal-sub">Keep your phone by the flatbed to trigger scans and check crops one-handed.</p>
+        </div>
+        <button type="button" id="btn-close-remote" class="icon-btn" aria-label="Close">
+          <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round">
+            <line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/>
+          </svg>
+        </button>
+      </div>
+      <div class="remote-qr-box">
+        <img id="remote-qr-img" src="" alt="QR code to open Stykówka Phone Remote" width="210" height="210">
+      </div>
+      <div class="remote-url-row">
+        <code id="remote-url-text" class="remote-url-code"></code>
+        <button type="button" id="btn-copy-remote-url" class="btn btn-surface">Copy</button>
+        <a id="link-open-remote" class="btn btn-accent" href="/remote" target="_blank" rel="noopener">Open</a>
       </div>
     </div>
   </div>

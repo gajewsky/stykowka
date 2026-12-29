@@ -2,13 +2,15 @@
 
 from __future__ import annotations
 
+import io
 import shutil
 import tempfile
 from pathlib import Path
 from typing import Any
 
-from fastapi import FastAPI, File, Form, HTTPException, Query, UploadFile
-from fastapi.responses import FileResponse
+import segno
+from fastapi import FastAPI, File, Form, HTTPException, Query, Request, UploadFile
+from fastapi.responses import FileResponse, Response
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
@@ -26,6 +28,7 @@ class BatchCreateIn(BaseModel):
     location_hint: str = ""
     people_hint: str = ""
     trim_margins: bool = True
+    auto_orient: bool = True
     front_dpi: int = Field(default=600, ge=50, le=4800)
 
 
@@ -36,6 +39,7 @@ class BatchUpdateIn(BaseModel):
     location_hint: str | None = None
     people_hint: str | None = None
     trim_margins: bool | None = None
+    auto_orient: bool | None = None
     front_dpi: int | None = Field(default=None, ge=50, le=4800)
 
 
@@ -78,7 +82,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     db = FactoryDB(cfg.db_path)
     engine = FactoryEngine(cfg, db)
 
-    app = FastAPI(title="Stykówka — Contact Sheet Scanning Station", version="0.2.0")
+    app = FastAPI(title="Stykówka — Contact Sheet Scanning Station", version="0.3.0")
     app.state.engine = engine
 
     @app.get("/api/status")
@@ -171,6 +175,15 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         except KeyError as exc:
             raise HTTPException(status_code=404, detail=str(exc)) from exc
 
+    @app.post("/api/sheets/{sheet_id}/auto-orient")
+    def auto_orient_sheet(sheet_id: str) -> dict[str, Any]:
+        try:
+            return engine.auto_orient_sheet(sheet_id)
+        except KeyError as exc:
+            raise HTTPException(status_code=404, detail=str(exc)) from exc
+        except RuntimeError as exc:
+            raise HTTPException(status_code=503, detail=str(exc)) from exc
+
     @app.delete("/api/sheets/{sheet_id}", status_code=204)
     def delete_sheet(sheet_id: str) -> None:
         engine.delete_sheet(sheet_id)
@@ -193,6 +206,23 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     def delete_photo(photo_id: str) -> None:
         engine.delete_photo(photo_id)
 
+    @app.get("/api/remote-qr.svg")
+    def remote_qr_svg(request: Request, url: str | None = Query(default=None)) -> Response:
+        if url:
+            target_url = url
+        else:
+            proto = request.headers.get("x-forwarded-proto") or request.url.scheme
+            host = request.headers.get("x-forwarded-host") or request.headers.get("host") or request.url.netloc
+            target_url = f"{proto}://{host}/remote"
+        qr = segno.make(target_url, error="m")
+        buf = io.BytesIO()
+        qr.save(buf, kind="svg", scale=6, border=2, dark="#f3eee5", light="#171512", xmldecl=False)
+        return Response(
+            content=buf.getvalue(),
+            media_type="image/svg+xml",
+            headers={"Cache-Control": "no-store"},
+        )
+
     # ---- Media serving ----
 
     @app.get("/media/{rel_path:path}")
@@ -210,5 +240,9 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     @app.get("/")
     def index() -> FileResponse:
         return FileResponse(STATIC_DIR / "index.html")
+
+    @app.get("/remote")
+    def remote() -> FileResponse:
+        return FileResponse(STATIC_DIR / "remote.html")
 
     return app

@@ -21,27 +21,37 @@
 
   const $ = (id) => document.getElementById(id);
 
-  // ---- WebAudio chime ----
+  // ---- WebAudio 3-tier chime (ok | warn | err) ----
   let audioCtx = null;
-  function playChime(ok = true) {
+  function playChime(kind = "ok") {
     if (!state.soundEnabled) return;
     try {
       audioCtx = audioCtx || new (window.AudioContext || window.webkitAudioContext)();
       if (audioCtx.state === "suspended") audioCtx.resume();
       const now = audioCtx.currentTime;
-      const notes = ok ? [587.33, 880.0] : [246.94, 196.0];
+      let notes;
+      let wave = "sine";
+      if (kind === "warn") {
+        notes = [440.0, 440.0];
+        wave = "triangle";
+      } else if (kind === "err" || kind === false) {
+        notes = [246.94, 196.0];
+      } else {
+        notes = [587.33, 880.0];
+      }
       notes.forEach((freq, idx) => {
         const osc = audioCtx.createOscillator();
         const gain = audioCtx.createGain();
-        osc.type = "sine";
+        osc.type = wave;
         osc.frequency.value = freq;
-        gain.gain.setValueAtTime(0.0001, now + idx * 0.11);
-        gain.gain.exponentialRampToValueAtTime(0.14, now + idx * 0.11 + 0.02);
-        gain.gain.exponentialRampToValueAtTime(0.0001, now + idx * 0.11 + 0.28);
+        const step = kind === "warn" ? 0.16 : 0.11;
+        gain.gain.setValueAtTime(0.0001, now + idx * step);
+        gain.gain.exponentialRampToValueAtTime(0.14, now + idx * step + 0.02);
+        gain.gain.exponentialRampToValueAtTime(0.0001, now + idx * step + 0.26);
         osc.connect(gain);
         gain.connect(audioCtx.destination);
-        osc.start(now + idx * 0.11);
-        osc.stop(now + idx * 0.11 + 0.3);
+        osc.start(now + idx * step);
+        osc.stop(now + idx * step + 0.28);
       });
     } catch (_) {}
   }
@@ -237,7 +247,9 @@
       const bust = encodeURIComponent(p.updated_at);
       const hasBack = Boolean(p.back_thumb_path);
       const frameNo = String(idx + 1).padStart(2, "0");
-      const dims = `${Math.round(p.width)}×${Math.round(p.height)} px · ${p.angle_deg.toFixed(1)}°`;
+      const dispW = p.quarter_turns % 2 ? p.height : p.width;
+      const dispH = p.quarter_turns % 2 ? p.width : p.height;
+      const dims = `${Math.round(dispW)}×${Math.round(dispH)} px · ${p.angle_deg.toFixed(1)}°`;
 
       card.innerHTML = `
         <div class="print-stage ${hasBack ? "has-back" : ""}" data-zoom="${p.id}">
@@ -297,6 +309,10 @@
     if (st.stats) {
       $("stats-total").textContent = `Total ${st.stats.photos}`;
     }
+    const orientBtn = $("btn-auto-orient");
+    if (orientBtn) {
+      orientBtn.classList.toggle("hidden", st.auto_orient_available === false);
+    }
     updateActionButtons();
   }
 
@@ -336,8 +352,9 @@
       renderStatus();
       if (prevEvent !== -1 && st.last_event_id > prevEvent) {
         state.lastEventId = st.last_event_id;
-        playChime(Boolean(st.last_ok));
-        showToast(st.last_message, st.last_ok ? "ok" : "err", st.last_ok ? 5000 : 0);
+        const kind = !st.last_ok ? "err" : st.last_warning ? "warn" : "ok";
+        playChime(kind);
+        showToast(st.last_message, kind, kind === "ok" ? 5000 : 0);
         await loadBatches();
         if (st.last_sheet_id && state.activeBatchId) {
           await loadSheets(state.activeBatchId, st.last_sheet_id);
@@ -408,6 +425,26 @@
     }
   }
 
+  async function autoOrientSheet() {
+    const sheet = getActiveSheet();
+    if (!sheet) return;
+    showToast("Auto-orienting photos on sheet…", "busy");
+    try {
+      const res = await api(`/api/sheets/${sheet.id}/auto-orient`, { method: "POST" });
+      await loadSheets(state.activeBatchId, sheet.id);
+      const n = res.rotated_count || 0;
+      showToast(
+        n > 0
+          ? `Auto-oriented ${pluralPhotos(n)} on ${sheet.id}`
+          : `All photos on ${sheet.id} are already upright`,
+        "ok",
+        3500
+      );
+    } catch (err) {
+      showToast(err.message, "err");
+    }
+  }
+
   async function deletePhoto(photoId) {
     if (!confirm(`Delete crop ${photoId}?`)) return;
     await api(`/api/photos/${photoId}`, { method: "DELETE" });
@@ -456,12 +493,19 @@
         method: "POST",
         body: form,
       });
-      playChime(true);
+      const warn = !detail.photos || detail.photos.length === 0;
+      playChime(warn ? "warn" : "ok");
       await loadBatches();
       await loadSheets(state.activeBatchId, detail.id);
-      showToast(`Imported ${detail.id} — detected ${pluralPhotos(detail.photos.length)}`, "ok", 5000);
+      showToast(
+        warn
+          ? `Imported ${detail.id} — no photos detected! Use Edit crops.`
+          : `Imported ${detail.id} — detected ${pluralPhotos(detail.photos.length)}`,
+        warn ? "warn" : "ok",
+        warn ? 0 : 5000
+      );
     } catch (err) {
-      playChime(false);
+      playChime("err");
       showToast(err.message, "err");
     }
   }
@@ -477,6 +521,7 @@
     $("f-batch-loc").value = batch ? batch.location_hint : "";
     $("f-batch-dpi").value = String(batch ? batch.front_dpi : 600);
     $("f-batch-trim").checked = batch ? Boolean(batch.trim_margins) : true;
+    $("f-batch-orient").checked = batch ? batch.auto_orient !== 0 : true;
     $("modal-batch").classList.remove("hidden");
     $("f-batch-name").focus();
   }
@@ -495,6 +540,7 @@
       location_hint: $("f-batch-loc").value.trim(),
       front_dpi: parseInt($("f-batch-dpi").value, 10) || 600,
       trim_margins: $("f-batch-trim").checked,
+      auto_orient: $("f-batch-orient").checked,
     };
     try {
       if (state.editingBatchId) {
@@ -546,8 +592,10 @@
     const showingBack = state.lightboxSide === "back" && hasBack;
     const imgPath = showingBack ? p.back_crop_path : p.crop_path;
 
+    const dispW = p.quarter_turns % 2 ? p.height : p.width;
+    const dispH = p.quarter_turns % 2 ? p.width : p.height;
     $("lb-id").textContent = `${p.id}.jpg${showingBack ? " · BACK" : ""}`;
-    $("lb-dims").textContent = `${Math.round(p.width)}×${Math.round(p.height)} px · ${p.angle_deg.toFixed(1)}° · ${idx + 1}/${sheet.photos.length}`;
+    $("lb-dims").textContent = `${Math.round(dispW)}×${Math.round(dispH)} px · ${p.angle_deg.toFixed(1)}° · ${idx + 1}/${sheet.photos.length}`;
     $("lb-img").src = `/media/${imgPath}?v=${bust}`;
     $("lb-open-raw").href = `/media/${imgPath}?v=${bust}`;
 
@@ -912,7 +960,34 @@
   $("btn-cancel-batch-x").addEventListener("click", closeBatchModal);
   $("btn-scan-front").addEventListener("click", triggerScanFront);
   $("btn-scan-back").addEventListener("click", triggerScanBack);
+  $("btn-auto-orient").addEventListener("click", autoOrientSheet);
   $("btn-rotate-all").addEventListener("click", rotateAllOnSheet);
+
+  // ---- Phone remote QR modal ----
+  function openRemoteModal() {
+    const remoteUrl = `${window.location.origin}/remote`;
+    $("remote-url-text").textContent = remoteUrl;
+    $("link-open-remote").href = remoteUrl;
+    $("remote-qr-img").src = `/api/remote-qr.svg?url=${encodeURIComponent(remoteUrl)}`;
+    $("modal-remote").classList.remove("hidden");
+  }
+  function closeRemoteModal() {
+    $("modal-remote").classList.add("hidden");
+  }
+  $("btn-remote").addEventListener("click", openRemoteModal);
+  $("btn-close-remote").addEventListener("click", closeRemoteModal);
+  $("modal-remote").addEventListener("click", (e) => {
+    if (e.target === $("modal-remote")) closeRemoteModal();
+  });
+  $("btn-copy-remote-url").addEventListener("click", async () => {
+    const url = $("remote-url-text").textContent;
+    try {
+      await navigator.clipboard.writeText(url);
+      const btn = $("btn-copy-remote-url");
+      btn.textContent = "Copied";
+      setTimeout(() => { btn.textContent = "Copy"; }, 1800);
+    } catch (_) {}
+  });
   $("btn-edit-crops").addEventListener("click", () => {
     const s = getActiveSheet();
     if (s) openCropEditor(s);
@@ -935,7 +1010,7 @@
     state.soundEnabled = !state.soundEnabled;
     localStorage.setItem("stykowka.sound", state.soundEnabled ? "1" : "0");
     updateSoundBtn();
-    if (state.soundEnabled) playChime(true);
+    if (state.soundEnabled) playChime("ok");
   });
 
   // ---- Keyboard shortcuts (zero animation, instant response) ----
@@ -944,9 +1019,11 @@
     const lightboxOpen = !$("modal-lightbox").classList.contains("hidden");
     const batchOpen = !$("modal-batch").classList.contains("hidden");
     const editorOpen = !$("modal-editor").classList.contains("hidden");
+    const remoteOpen = !$("modal-remote").classList.contains("hidden");
 
     if (e.key === "Escape") {
       if (lightboxOpen) closeLightbox();
+      else if (remoteOpen) closeRemoteModal();
       else if (editorOpen) $("modal-editor").classList.add("hidden");
       else if (batchOpen) closeBatchModal();
       return;
@@ -959,7 +1036,7 @@
       return;
     }
 
-    if (batchOpen || editorOpen || tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT") return;
+    if (batchOpen || editorOpen || remoteOpen || tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT") return;
 
     if (e.code === "Space") {
       e.preventDefault();
