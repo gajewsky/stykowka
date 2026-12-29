@@ -1067,10 +1067,15 @@
     }
   });
 
-  // ---- Boot ----
+  // ---- Boot (adaptive polling: 400ms while scanning, 1500ms idle) ----
+  async function pollLoop() {
+    await pollStatus();
+    const busy = state.status && state.status.phase !== "idle";
+    setTimeout(pollLoop, busy ? 400 : 1500);
+  }
+
   (async () => {
     await loadBatches();
-    await pollStatus();
-    setInterval(pollStatus, 1500);
+    await pollLoop();
   })();
 })();

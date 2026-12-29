@@ -44,6 +44,11 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
     && sed -i 's/^v4l$/#v4l/' /etc/sane.d/dll.conf \
     && rm -rf /var/lib/apt/lists/*
 
+# Keep only epsonscan2 enabled in SANE when bundled, cutting `scanimage -L` from ~6s to ~0.24s.
+RUN if [ "$INSTALL_EPSONSCAN2" = "1" ]; then \
+        printf '# Disabled unused backends so SANE only probes epsonscan2 (via /etc/sane.d/dll.d/epsonscan2)\n' > /etc/sane.d/dll.conf; \
+    fi
+
 WORKDIR /app
 COPY pyproject.toml README.md LICENSE ./
 COPY src ./src

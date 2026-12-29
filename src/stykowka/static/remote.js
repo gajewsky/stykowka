@@ -363,9 +363,14 @@
     $("rm-wake").classList.add("hidden");
   }
 
+  async function pollLoop() {
+    await pollStatus();
+    const busy = state.status && state.status.phase !== "idle";
+    setTimeout(pollLoop, busy ? 400 : 1200);
+  }
+
   (async () => {
     await loadBatches();
-    await pollStatus();
-    setInterval(pollStatus, 1200);
+    await pollLoop();
   })();
 })();

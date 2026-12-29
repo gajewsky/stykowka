@@ -40,7 +40,7 @@ def build_scan_command(
     resolution_dpi: int,
     destination: Path,
     mode: str = "Color",
-    image_format: str = "tiff",
+    image_format: str = "pnm",
 ) -> list[str]:
     """Build a `scanimage` command capturing the full flatbed uncompressed."""
     pixma = re.search(r"(?:^|:)pixma:", device_name) is not None
@@ -72,6 +72,7 @@ class SaneScanner:
     def __init__(self, list_timeout: float = 30.0, scan_timeout: float = 600.0) -> None:
         self._list_timeout = list_timeout
         self._scan_timeout = scan_timeout
+        self._cached_device_name: str = ""
 
     def list_devices(self) -> list[ScannerDevice]:
         try:
@@ -89,7 +90,9 @@ class SaneScanner:
         if completed.returncode != 0:
             detail = (completed.stderr or completed.stdout or "scanimage -L failed").strip()
             raise ScannerError(detail)
-        return parse_device_list(completed.stdout)
+        devices = parse_device_list(completed.stdout)
+        self._cached_device_name = devices[0].name if devices else ""
+        return devices
 
     def scan(
         self,
@@ -99,7 +102,7 @@ class SaneScanner:
         device_name: str = "",
         mode: str = "Color",
     ) -> str:
-        resolved_device = device_name
+        resolved_device = device_name or self._cached_device_name
         if not resolved_device:
             devices = self.list_devices()
             if not devices:
@@ -112,7 +115,7 @@ class SaneScanner:
             resolution_dpi=resolution_dpi,
             destination=destination,
             mode=mode,
-            image_format="tiff",
+            image_format="pnm",
         )
         try:
             completed = subprocess.run(
@@ -127,6 +130,9 @@ class SaneScanner:
         except subprocess.TimeoutExpired as exc:
             raise ScannerError("Scan timed out") from exc
         if completed.returncode != 0:
+            # Clear cached device so a replugged USB port is re-discovered on retry.
+            if not device_name:
+                self._cached_device_name = ""
             detail = (completed.stderr or completed.stdout or "scanimage failed").strip()
             raise ScannerError(detail)
         if not destination.is_file() or destination.stat().st_size == 0:

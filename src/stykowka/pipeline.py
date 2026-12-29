@@ -39,9 +39,9 @@ from stykowka.scanner import SaneScanner, ScannerDevice, ScannerError
 
 logger = logging.getLogger(__name__)
 
-_PROBE_TTL_S = 15.0
+_PROBE_TTL_S = 60.0
 _BUSY_RETRIES = 3
-_BUSY_DELAY_S = 2.5
+_BUSY_DELAY_S = 1.5
 
 # Allow large 600-1200 DPI flatbed images without DecompressionBombError.
 Image.MAX_IMAGE_PIXELS = 400_000_000
@@ -105,6 +105,12 @@ class FactoryEngine:
             settings.resolved_orient_model_path,
             min_confidence=settings.orient_min_confidence,
         )
+        if self.orientator.available:
+            threading.Thread(
+                target=self.orientator._ensure_session,
+                name="orient-warmup",
+                daemon=True,
+            ).start()
         self._state_lock = threading.Lock()
         self._device_lock = threading.Lock()
         self._probe_cache: tuple[float, bool, str, list[ScannerDevice]] | None = None
@@ -350,27 +356,46 @@ class FactoryEngine:
 
     # ---- Capture helpers ----
 
-    def _scan_to_temp_tiff(self, dpi: int) -> tuple[np.ndarray, str]:
+    def _scan_to_temp_image(self, dpi: int) -> tuple[np.ndarray, str]:
         if not self._device_lock.acquire(timeout=30.0):
             raise ScannerError("Scanner is busy")
         try:
             with tempfile.TemporaryDirectory(prefix="photo_scan_") as tmpdir:
-                tiff_path = Path(tmpdir) / "capture.tif"
+                capture_path = Path(tmpdir) / "capture.pnm"
                 last_exc: Exception | None = None
                 for attempt in range(1, _BUSY_RETRIES + 1):
                     try:
+                        t0 = time.perf_counter()
                         used_device = self.scanner.scan(
-                            destination=tiff_path,
+                            destination=capture_path,
                             resolution_dpi=dpi,
                             device_name=self.settings.device_name,
                             mode="Color",
                         )
-                        return load_rgb(tiff_path), used_device
+                        t1 = time.perf_counter()
+                        rgb = load_rgb(capture_path)
+                        t2 = time.perf_counter()
+                        logger.info(
+                            "Captured %dx%d @ %d DPI in %.2fs (load %.2fs)",
+                            rgb.shape[1],
+                            rgb.shape[0],
+                            dpi,
+                            t1 - t0,
+                            t2 - t1,
+                        )
+                        return rgb, used_device
                     except ScannerError as exc:
                         last_exc = exc
-                        if "busy" not in str(exc).lower() or attempt == _BUSY_RETRIES:
+                        err_lower = str(exc).lower()
+                        retryable = (
+                            "busy" in err_lower
+                            or "invalid argument" in err_lower
+                            or "not found" in err_lower
+                        )
+                        if not retryable or attempt == _BUSY_RETRIES:
+                            self._probe_cache = None
                             raise
-                        logger.info("Scanner busy, retrying (%s/%s)", attempt, _BUSY_RETRIES)
+                        logger.info("Scanner error (%s), retrying (%s/%s)", exc, attempt, _BUSY_RETRIES)
                         time.sleep(_BUSY_DELAY_S)
                 assert last_exc is not None
                 raise last_exc
@@ -388,9 +413,11 @@ class FactoryEngine:
 
         def worker() -> None:
             try:
-                rgb, _dev = self._scan_to_temp_tiff(resolved_dpi)
+                rgb, _dev = self._scan_to_temp_image(resolved_dpi)
                 self._set_phase("processing", "Detecting, straightening, and saving JPG 4:4:4…")
+                t_proc = time.perf_counter()
                 sheet_id, count = self._ingest_front_rgb(batch, rgb, resolved_dpi)
+                logger.info("Processed %s (%d photos) in %.2fs", sheet_id, count, time.perf_counter() - t_proc)
                 warn = count == 0
                 msg = (
                     f"Saved sheet {sheet_id} — no photos detected! Check lid or use Edit crops."
@@ -448,44 +475,10 @@ class FactoryEngine:
         raw_rel = f"batches/{batch['slug']}/01_raw_sheets/{sheet_id}_front.jpg"
         prev_rel = f"batches/{batch['slug']}/.thumbs/{sheet_id}_front_preview.jpg"
 
-        # Save raw sheet (full-chroma JPG) and preview in parallel while running OpenCV detection.
+        # Overlap raw sheet save, preview save, OpenCV detection, and crop/ONNX export in one pool!
         detector = OpenCvPhotoDetector(DetectorConfig(trim_margins=bool(batch["trim_margins"])))
-
-        with ThreadPoolExecutor(max_workers=4) as pool:
-            f_raw = pool.submit(
-                save_jpg_444,
-                rgb,
-                self.settings.data_dir / raw_rel,
-                quality=self.settings.raw_jpeg_quality,
-                dpi=dpi,
-            )
-            f_prev = pool.submit(
-                save_preview_jpg,
-                rgb,
-                self.settings.data_dir / prev_rel,
-                max_edge=1600,
-            )
-            regions = detector.detect(rgb)
-            f_raw.result()
-            f_prev.result()
-
-        created = now_iso()
-        self.db.create_sheet(
-            {
-                "id": sheet_id,
-                "batch_id": batch["id"],
-                "sheet_num": sheet_num,
-                "front_path": raw_rel,
-                "front_preview_path": prev_rel,
-                "front_width": width,
-                "front_height": height,
-                "front_dpi": dpi,
-                "created_at": created,
-            }
-        )
-
-        # Crop directly from the uncompressed in-memory RGB buffer — zero double JPEG loss!
         use_auto_orient = bool(batch.get("auto_orient", 1)) and self.orientator.available
+        created = now_iso()
 
         def export_region(idx: int, region: DetectedRegion) -> dict[str, Any]:
             photo_id = f"{sheet_id}_P{idx:02d}"
@@ -535,9 +528,42 @@ class FactoryEngine:
                 "updated_at": created,
             }
 
-        with ThreadPoolExecutor(max_workers=min(6, max(1, len(regions)))) as pool:
-            photo_rows = list(pool.map(lambda pair: export_region(*pair), enumerate(regions, start=1)))
+        with ThreadPoolExecutor(max_workers=6) as pool:
+            f_raw = pool.submit(
+                save_jpg_444,
+                rgb,
+                self.settings.data_dir / raw_rel,
+                quality=self.settings.raw_jpeg_quality,
+                dpi=dpi,
+            )
+            f_prev = pool.submit(
+                save_preview_jpg,
+                rgb,
+                self.settings.data_dir / prev_rel,
+                max_edge=1600,
+            )
+            regions = detector.detect(rgb)
+            crop_futures = [
+                pool.submit(export_region, idx, region)
+                for idx, region in enumerate(regions, start=1)
+            ]
+            photo_rows = [f.result() for f in crop_futures]
+            f_prev.result()
+            f_raw.result()
 
+        self.db.create_sheet(
+            {
+                "id": sheet_id,
+                "batch_id": batch["id"],
+                "sheet_num": sheet_num,
+                "front_path": raw_rel,
+                "front_preview_path": prev_rel,
+                "front_width": width,
+                "front_height": height,
+                "front_dpi": dpi,
+                "created_at": created,
+            }
+        )
         for row in photo_rows:
             self.db.insert_photo(row)
 
@@ -562,7 +588,7 @@ class FactoryEngine:
 
         def worker() -> None:
             try:
-                rgb, _dev = self._scan_to_temp_tiff(resolved_dpi)
+                rgb, _dev = self._scan_to_temp_image(resolved_dpi)
                 self._set_phase("processing", "Pairing back scans with front photos…")
                 paired_count = self._ingest_back_rgb(batch, sheet, rgb, resolved_dpi, flip_axis)
                 warn = paired_count == 0
