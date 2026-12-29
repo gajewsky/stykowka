@@ -49,6 +49,7 @@ class DetectorConfig:
     trim_segments: int = 8
     trim_max_tilt_deg: float = 1.5
     trim_extra_fraction: float = 0.002
+    trim_bevel_fraction: float = 0.0045
 
 
 def rotated_rect_corners(
@@ -220,8 +221,9 @@ class OpenCvPhotoDetector:
             )
 
         extra = config.trim_extra_fraction * min(region.width, region.height)
+        bevel = config.trim_bevel_fraction * min(region.width, region.height)
         top, bottom, left, right = (
-            side + extra if side > 0 else 0.0
+            max(bevel, side + extra) if side > 0 else bevel
             for side in (
                 depth(patch) * scale_y,
                 depth(patch[::-1]) * scale_y,
