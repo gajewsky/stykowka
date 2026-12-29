@@ -39,7 +39,7 @@ class DetectorConfig:
     min_fill_ratio: float = 0.45
     edge_inset_px: float = 1.0
     recovery_min_fill_ratio: float = 0.9
-    recovery_min_area_gain: float = 1.3
+    recovery_min_area_gain: float = 1.12
     trim_margins: bool = True
     trim_patch_edge: int = 1200
     trim_light_drops: tuple[int, ...] = (12, 30)
@@ -139,7 +139,7 @@ class OpenCvPhotoDetector:
             return []
         small, scale_x, scale_y = _downscale(image, self._config.max_edge)
         gray = cv2.cvtColor(small, cv2.COLOR_RGB2GRAY)
-        foreground, lid_level = self._foreground_mask(gray)
+        foreground, lid_level = self._foreground_mask(small, gray)
         regions = self._recover_faded_regions(gray, self._regions(foreground))
         found = [
             DetectedRegion(
@@ -181,7 +181,13 @@ class OpenCvPhotoDetector:
             ):
                 continue
             recovered[index] = candidate
-        return recovered
+        # Drop any smaller fragment now enclosed inside a recovered parent region.
+        kept: list[DetectedRegion] = []
+        for candidate in sorted(recovered, key=lambda r: r.width * r.height, reverse=True):
+            if any(overlap_fraction(parent, candidate) >= 0.7 for parent in kept):
+                continue
+            kept.append(candidate)
+        return kept
 
     def _trim_margins(
         self, gray: np.ndarray, region: DetectedRegion, lid_level: float
@@ -237,10 +243,10 @@ class OpenCvPhotoDetector:
             angle_deg=region.angle_deg,
         )
 
-    def _foreground_mask(self, gray: np.ndarray) -> tuple[np.ndarray, float]:
+    def _foreground_mask(self, rgb: np.ndarray, gray: np.ndarray) -> tuple[np.ndarray, float]:
         height, width = gray.shape
         band = max(4, int(round(min(height, width) * 0.04)))
-        border = np.concatenate(
+        border_g = np.concatenate(
             [
                 gray[:band, :].ravel(),
                 gray[-band:, :].ravel(),
@@ -248,19 +254,35 @@ class OpenCvPhotoDetector:
                 gray[:, -band:].ravel(),
             ]
         )
+        border_rgb = np.concatenate(
+            [
+                rgb[:band, :].reshape(-1, 3),
+                rgb[-band:, :].reshape(-1, 3),
+                rgb[:, :band].reshape(-1, 3),
+                rgb[:, -band:].reshape(-1, 3),
+            ],
+            axis=0,
+        )
+
+        # 3x3 local grayscale std separates smooth flat backdrop (bristol/lid) from
+        # textured dark photo areas (trees, water, rocks) while keeping narrow ~3px gaps open.
+        gf = gray.astype(np.float32)
+        mean = cv2.blur(gf, (3, 3))
+        sq_mean = cv2.blur(gf * gf, (3, 3))
+        local_std = np.sqrt(np.maximum(0.0, sq_mean - mean * mean))
+
         best_mask: np.ndarray | None = None
-        best_level = float(np.median(border))
+        best_level = float(np.median(border_g))
         best_score: tuple[int, float] | None = None
-        for level in _lid_levels(border):
-            near = border[np.abs(border.astype(np.float32) - level) <= 30.0]
-            local_std = float(near.std()) if near.size > 10 else 6.0
-            tolerance = int(
-                max(
-                    self._config.min_tolerance,
-                    min(26, local_std * 2.5 + 10),
-                )
-            )
-            mask = self._flood_foreground(gray, level, tolerance)
+        for level in _lid_levels(border_g):
+            near_mask = np.abs(border_g.astype(np.float32) - level) <= 18.0
+            if int(near_mask.sum()) < 20:
+                near_mask = np.abs(border_g.astype(np.float32) - level) <= 30.0
+            bg_rgb = np.median(border_rgb[near_mask], axis=0).astype(np.float32)
+            mad_rgb = np.median(np.abs(border_rgb[near_mask].astype(np.float32) - bg_rgb), axis=0)
+            bg_mad = float(np.max(mad_rgb))
+
+            mask = self._flood_foreground(rgb, local_std, level, bg_rgb, bg_mad)
             score = _region_score(self._regions(mask))
             if best_score is None or score > best_score:
                 best_mask = mask
@@ -269,25 +291,43 @@ class OpenCvPhotoDetector:
         assert best_mask is not None
         return best_mask, best_level
 
-    def _flood_foreground(self, gray: np.ndarray, level: float, tolerance: int) -> np.ndarray:
-        height, width = gray.shape
-        mask = np.zeros((height + 2, width + 2), np.uint8)
-        flags = 4 | cv2.FLOODFILL_MASK_ONLY | cv2.FLOODFILL_FIXED_RANGE | (255 << 8)
-        source = gray.copy()
-        for x, y in _border_seeds(gray, level, tolerance):
-            if mask[y + 1, x + 1] != 0:
-                continue
-            cv2.floodFill(
-                source,
-                mask,
-                (x, y),
-                0,
-                loDiff=tolerance,
-                upDiff=tolerance,
-                flags=flags,
-            )
-        background = mask[1:-1, 1:-1]
-        foreground = np.where(background == 0, 255, 0).astype(np.uint8)
+    def _flood_foreground(
+        self,
+        rgb: np.ndarray,
+        local_std: np.ndarray,
+        level: float,
+        bg_rgb: np.ndarray,
+        bg_mad: float,
+    ) -> np.ndarray:
+        height, width = rgb.shape[:2]
+        tol_rgb = max(11.0, min(20.0, bg_mad * 5.0 + 8.0))
+        core_tol = max(7.0, bg_mad * 3.0 + 3.0)
+        std_cap = max(8.0, bg_mad * 5.0 + 4.0)
+
+        signed_diff = rgb.astype(np.float32) - bg_rgb
+        max_diff = np.max(np.abs(signed_diff), axis=2)
+        chroma_shift = np.max(signed_diff, axis=2) - np.min(signed_diff, axis=2)
+
+        # Background pixels must match the backdrop's 3D RGB & neutrality (blocking leaks into
+        # dark tinted trees/rocks/water) and be smooth unless dead-center on the backdrop color.
+        is_bg_candidate = (
+            ((max_diff <= core_tol) & (chroma_shift <= 9.0))
+            | ((max_diff <= tol_rgb) & (chroma_shift <= 9.0) & (local_std <= std_cap))
+        )
+
+        _num_labels, labels = cv2.connectedComponents(is_bg_candidate.astype(np.uint8), connectivity=4)
+        border_labels: set[int] = set()
+        for frac in (0.0, 0.015, 0.03):
+            ox = max(0, int(round(width * frac)))
+            oy = max(0, int(round(height * frac)))
+            border_labels.update(np.unique(labels[oy, ox : width - ox]).tolist())
+            border_labels.update(np.unique(labels[height - 1 - oy, ox : width - ox]).tolist())
+            border_labels.update(np.unique(labels[oy : height - oy, ox]).tolist())
+            border_labels.update(np.unique(labels[oy : height - oy, width - 1 - ox]).tolist())
+        border_labels.discard(0)
+
+        bg_mask = np.isin(labels, list(border_labels))
+        foreground = np.where(bg_mask, 0, 255).astype(np.uint8)
         # Keep close kernel tight so closely spaced prints (~2-3 mm apart) never merge.
         kernel = _odd_size(min(height, width) * 0.003)
         closed = cv2.morphologyEx(
