@@ -24,3 +24,6 @@ stykowka = "stykowka.__main__:main"
 [tool.setuptools.packages.find]
 where = ["src"]
 include = ["stykowka*"]
+
+[tool.setuptools.package-data]
+stykowka = ["static/*", "static/fonts/*"]
