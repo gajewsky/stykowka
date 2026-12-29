@@ -159,6 +159,7 @@
           <h2 class="rail-heading">Contact roll</h2>
           <span id="batch-path-hint" class="rail-slug"></span>
         </div>
+        <div id="batch-context-box" class="batch-context hidden"></div>
         <div id="sheets-list" class="roll-list"></div>
       </aside>
     </div>
@@ -191,6 +192,10 @@
         <label class="field">
           <span>Context &amp; notes for AI</span>
           <textarea id="f-batch-desc" rows="3" placeholder="e.g. Shoebox from parents — family holidays and mountain trips"></textarea>
+        </label>
+        <label class="field">
+          <span>People in this batch (comma-separated full names)</span>
+          <input id="f-batch-people" type="text" placeholder="e.g. Jane Doe, John Doe, Alex Smith">
         </label>
         <div class="field-row">
           <label class="field">

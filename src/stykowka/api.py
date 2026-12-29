@@ -24,6 +24,7 @@ class BatchCreateIn(BaseModel):
     description: str = ""
     era_hint: str = ""
     location_hint: str = ""
+    people_hint: str = ""
     trim_margins: bool = True
     front_dpi: int = Field(default=600, ge=50, le=4800)
 
@@ -33,6 +34,7 @@ class BatchUpdateIn(BaseModel):
     description: str | None = None
     era_hint: str | None = None
     location_hint: str | None = None
+    people_hint: str | None = None
     trim_margins: bool | None = None
     front_dpi: int | None = Field(default=None, ge=50, le=4800)
 

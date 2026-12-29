@@ -126,6 +126,42 @@
         `${active.id}: ${pluralPhotos(active.photo_count)}` +
         (active.back_count ? ` · ${active.back_count} back` : "");
       $("batch-path-hint").textContent = active.slug;
+      renderBatchContext(active);
+    } else {
+      $("batch-context-box").classList.add("hidden");
+    }
+  }
+
+  function renderBatchContext(batch) {
+    const box = $("batch-context-box");
+    const people = (batch.people_hint || "")
+      .split(/[\n,]/)
+      .map((s) => s.trim())
+      .filter(Boolean);
+    const metaParts = [batch.era_hint, batch.location_hint].filter(Boolean);
+    if (!people.length && !metaParts.length && !batch.description) {
+      box.classList.add("hidden");
+      box.innerHTML = "";
+      return;
+    }
+    box.classList.remove("hidden");
+    box.innerHTML = "";
+    if (metaParts.length) {
+      const m = document.createElement("div");
+      m.className = "batch-context-meta";
+      m.textContent = metaParts.join(" · ");
+      box.appendChild(m);
+    }
+    if (people.length) {
+      const wrap = document.createElement("div");
+      wrap.className = "people-tags";
+      people.forEach((name) => {
+        const tag = document.createElement("span");
+        tag.className = "person-tag";
+        tag.textContent = name;
+        wrap.appendChild(tag);
+      });
+      box.appendChild(wrap);
     }
   }
 
@@ -436,6 +472,7 @@
     $("modal-batch-title").textContent = batch ? `Edit batch ${batch.id}` : "New batch";
     $("f-batch-name").value = batch ? batch.name : "";
     $("f-batch-desc").value = batch ? batch.description : "";
+    $("f-batch-people").value = batch ? (batch.people_hint || "") : "";
     $("f-batch-era").value = batch ? batch.era_hint : "";
     $("f-batch-loc").value = batch ? batch.location_hint : "";
     $("f-batch-dpi").value = String(batch ? batch.front_dpi : 600);
@@ -453,6 +490,7 @@
     const payload = {
       name: $("f-batch-name").value.trim(),
       description: $("f-batch-desc").value.trim(),
+      people_hint: $("f-batch-people").value.trim(),
       era_hint: $("f-batch-era").value.trim(),
       location_hint: $("f-batch-loc").value.trim(),
       front_dpi: parseInt($("f-batch-dpi").value, 10) || 600,

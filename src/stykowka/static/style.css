@@ -779,6 +779,36 @@ button, select, input, textarea {
   max-width: 120px;
 }
 
+.batch-context {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 10px;
+  margin-bottom: 12px;
+  border-radius: var(--radius-sm);
+  background: var(--mat);
+  border: 1px solid var(--line);
+  font-size: 0.76rem;
+  color: var(--text-secondary);
+}
+.batch-context-meta {
+  color: var(--muted);
+  line-height: 1.4;
+}
+.people-tags {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+}
+.person-tag {
+  font-size: 0.72rem;
+  padding: 2px 7px;
+  border-radius: 999px;
+  background: var(--surface-raised);
+  border: 1px solid var(--line);
+  color: var(--text);
+}
+
 .roll-list {
   display: flex;
   flex-direction: column;

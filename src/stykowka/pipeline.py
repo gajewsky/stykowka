@@ -99,6 +99,12 @@ class FactoryEngine:
         (bdir / "01_raw_sheets").mkdir(parents=True, exist_ok=True)
         (bdir / "02_photos").mkdir(parents=True, exist_ok=True)
         (bdir / ".thumbs").mkdir(parents=True, exist_ok=True)
+        people = [
+            item.strip()
+            for part in (batch.get("people_hint") or "").replace("\n", ",").split(",")
+            for item in [part]
+            if item.strip()
+        ]
         payload = {
             "id": batch["id"],
             "slug": batch["slug"],
@@ -106,6 +112,7 @@ class FactoryEngine:
             "description": batch["description"],
             "era_hint": batch["era_hint"],
             "location_hint": batch["location_hint"],
+            "people": people,
             "trim_margins": bool(batch["trim_margins"]),
             "front_dpi": int(batch["front_dpi"]),
             "created_at": batch["created_at"],
