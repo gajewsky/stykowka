@@ -14,5 +14,6 @@ services:
       STYKOWKA_CROP_JPEG_QUALITY: ${STYKOWKA_CROP_JPEG_QUALITY:-98}
     volumes:
       - "${STYKOWKA_DATA_DIR:-./data}:/data"
+      - "${STYKOWKA_BATCHES_DIR:-./data/batches}:/data/batches"
       - "/dev/bus/usb:/dev/bus/usb"
       - "/run/udev:/run/udev:ro"
