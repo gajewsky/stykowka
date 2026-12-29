@@ -28,6 +28,13 @@ from stykowka.detector import (
     upright_crop,
 )
 from stykowka.orient import PhotoOrientator
+from stykowka.printmeta import (
+    PrintDimensions,
+    build_photo_exif,
+    build_photo_xmp,
+    inject_jpeg_metadata,
+    measure_print,
+)
 from stykowka.scanner import SaneScanner, ScannerDevice, ScannerError
 
 logger = logging.getLogger(__name__)
@@ -40,18 +47,32 @@ _BUSY_DELAY_S = 2.5
 Image.MAX_IMAGE_PIXELS = 400_000_000
 
 
-def save_jpg_444(rgb: np.ndarray, path: Path, *, quality: int = 98, dpi: int = 600) -> None:
-    """Save RGB numpy array as full-chroma 4:4:4 baseline JPEG with DPI metadata."""
+def save_jpg_444(
+    rgb: np.ndarray,
+    path: Path,
+    *,
+    quality: int = 98,
+    dpi: int = 600,
+    photo_meta: dict[str, Any] | None = None,
+) -> None:
+    """Save RGB numpy array as full-chroma 4:4:4 baseline JPEG with DPI and optional EXIF/XMP."""
     path.parent.mkdir(parents=True, exist_ok=True)
     tmp = path.with_suffix(".tmp.jpg")
-    Image.fromarray(rgb, mode="RGB").save(
-        tmp,
-        format="JPEG",
-        quality=quality,
-        subsampling=0,  # 4:4:4: zero chroma subsampling!
-        optimize=False,
-        dpi=(dpi, dpi),
-    )
+    save_kwargs: dict[str, Any] = {
+        "format": "JPEG",
+        "quality": quality,
+        "subsampling": 0,  # 4:4:4: zero chroma subsampling!
+        "optimize": False,
+        "dpi": (dpi, dpi),
+    }
+    if photo_meta is not None:
+        save_kwargs["exif"] = build_photo_exif(dpi, photo_meta)
+        save_kwargs["xmp"] = build_photo_xmp(dpi, photo_meta)
+    Image.fromarray(rgb, mode="RGB").save(tmp, **save_kwargs)
+    try:
+        os.chmod(tmp, 0o644)
+    except OSError:
+        pass
     tmp.replace(path)
 
 
@@ -98,6 +119,91 @@ class FactoryEngine:
         self._last_message: str = ""
         self._last_sheet_id: str | None = None
         self._last_action: str | None = None  # front | back | import
+
+    def _photo_meta(
+        self,
+        batch: dict[str, Any],
+        sheet_id: str,
+        photo_id: str,
+        dims: PrintDimensions,
+        *,
+        side: str = "front",
+        margins_trimmed: bool | None = None,
+    ) -> dict[str, Any]:
+        return {
+            "print_width_mm": dims.width_mm,
+            "print_height_mm": dims.height_mm,
+            "print_format": dims.print_format,
+            "batch_id": batch["id"],
+            "batch_slug": batch["slug"],
+            "sheet_id": sheet_id,
+            "photo_id": photo_id,
+            "side": side,
+            "margins_trimmed": bool(batch["trim_margins"]) if margins_trimmed is None else bool(margins_trimmed),
+        }
+
+    def backfill_print_metadata(self) -> int:
+        """Populate physical print size in DB and losslessly inject EXIF/XMP into existing crops."""
+        missing = self.db.list_photos_missing_print_meta()
+        if not missing:
+            return 0
+        updated_count = 0
+        batches_cache: dict[str, dict[str, Any] | None] = {}
+        sheets_cache: dict[str, dict[str, Any] | None] = {}
+
+        for photo in missing:
+            bid = photo["batch_id"]
+            sid = photo["sheet_id"]
+            if bid not in batches_cache:
+                batches_cache[bid] = self.db.get_batch(bid)
+            if sid not in sheets_cache:
+                sheets_cache[sid] = self.db.get_sheet(sid)
+            batch = batches_cache[bid]
+            sheet = sheets_cache[sid]
+            if not batch or not sheet:
+                continue
+
+            dpi = int(sheet["front_dpi"])
+            dims = measure_print(photo["width"], photo["height"], dpi, photo["quarter_turns"])
+            self.db.update_photo_print_meta(
+                photo["id"],
+                print_width_mm=dims.width_mm,
+                print_height_mm=dims.height_mm,
+                print_format=dims.print_format,
+            )
+            crop_file = self.settings.data_dir / photo["crop_path"]
+            if crop_file.is_file():
+                meta = self._photo_meta(batch, sid, photo["id"], dims, side="front")
+                try:
+                    inject_jpeg_metadata(
+                        crop_file,
+                        exif_bytes=build_photo_exif(dpi, meta),
+                        xmp_bytes=build_photo_xmp(dpi, meta),
+                    )
+                except Exception as exc:
+                    logger.warning("Could not inject metadata into %s: %s", crop_file, exc)
+
+            if photo.get("back_crop_path") and photo.get("back_width") and photo.get("back_height"):
+                back_file = self.settings.data_dir / photo["back_crop_path"]
+                back_dpi = int(sheet.get("back_dpi") or self.settings.back_dpi)
+                if back_file.is_file():
+                    back_dims = measure_print(photo["back_width"], photo["back_height"], back_dpi, 0)
+                    back_meta = self._photo_meta(
+                        batch, sid, photo["id"], back_dims, side="back", margins_trimmed=False
+                    )
+                    try:
+                        inject_jpeg_metadata(
+                            back_file,
+                            exif_bytes=build_photo_exif(back_dpi, back_meta),
+                            xmp_bytes=build_photo_xmp(back_dpi, back_meta),
+                        )
+                    except Exception as exc:
+                        logger.warning("Could not inject metadata into %s: %s", back_file, exc)
+            updated_count += 1
+
+        if updated_count:
+            logger.info("Backfilled physical print metadata for %d existing photos", updated_count)
+        return updated_count
 
     # ---- Batch helpers ----
 
@@ -399,11 +505,14 @@ class FactoryEngine:
                 quarter_turns = pred.quarter_turns
                 if quarter_turns:
                     cropped = apply_quarter_turns(cropped, quarter_turns)
+            dims = measure_print(region.width, region.height, dpi, quarter_turns)
+            photo_meta = self._photo_meta(batch, sheet_id, photo_id, dims, side="front")
             save_jpg_444(
                 cropped,
                 self.settings.data_dir / crop_rel,
                 quality=self.settings.crop_jpeg_quality,
                 dpi=dpi,
+                photo_meta=photo_meta,
             )
             save_preview_jpg(cropped, self.settings.data_dir / thumb_rel, max_edge=700)
             return {
@@ -417,6 +526,9 @@ class FactoryEngine:
                 "height": region.height,
                 "angle_deg": region.angle_deg,
                 "quarter_turns": quarter_turns,
+                "print_width_mm": dims.width_mm,
+                "print_height_mm": dims.height_mm,
+                "print_format": dims.print_format,
                 "crop_path": crop_rel,
                 "thumb_path": thumb_rel,
                 "created_at": created,
@@ -561,11 +673,16 @@ class FactoryEngine:
                 region.angle_deg,
                 0,
             )
+            back_dims = measure_print(region.width, region.height, dpi, 0)
+            back_meta = self._photo_meta(
+                batch, sheet_id, photo_id, back_dims, side="back", margins_trimmed=False
+            )
             save_jpg_444(
                 cropped,
                 self.settings.data_dir / back_crop_rel,
                 quality=self.settings.back_jpeg_quality,
                 dpi=dpi,
+                photo_meta=back_meta,
             )
             save_preview_jpg(cropped, self.settings.data_dir / back_thumb_rel, max_edge=600)
             self.db.update_photo_back(
@@ -584,6 +701,8 @@ class FactoryEngine:
     # ---- Manual crop edits, rotations, redetect, delete ----
 
     def _reexport_photo(self, photo: dict[str, Any], sheet: dict[str, Any]) -> None:
+        batch = self.db.get_batch(photo["batch_id"])
+        assert batch is not None
         rgb = load_rgb(self.settings.data_dir / sheet["front_path"])
         cropped = upright_crop(
             rgb,
@@ -594,11 +713,15 @@ class FactoryEngine:
             photo["angle_deg"],
             photo["quarter_turns"],
         )
+        dpi = int(sheet["front_dpi"])
+        dims = measure_print(photo["width"], photo["height"], dpi, photo["quarter_turns"])
+        photo_meta = self._photo_meta(batch, sheet["id"], photo["id"], dims, side="front")
         save_jpg_444(
             cropped,
             self.settings.data_dir / photo["crop_path"],
             quality=self.settings.crop_jpeg_quality,
-            dpi=sheet["front_dpi"],
+            dpi=dpi,
+            photo_meta=photo_meta,
         )
         save_preview_jpg(cropped, self.settings.data_dir / photo["thumb_path"], max_edge=700)
 
@@ -618,14 +741,21 @@ class FactoryEngine:
             raise KeyError(f"Photo {photo_id} not found")
         sheet = self.db.get_sheet(photo["sheet_id"])
         assert sheet is not None
+        new_w = max(20.0, width) if width is not None else photo["width"]
+        new_h = max(20.0, height) if height is not None else photo["height"]
+        new_turns = quarter_turns if quarter_turns is not None else photo["quarter_turns"]
+        dims = measure_print(new_w, new_h, int(sheet["front_dpi"]), new_turns)
         updated = self.db.update_photo_geometry(
             photo_id,
             center_x=center_x if center_x is not None else photo["center_x"],
             center_y=center_y if center_y is not None else photo["center_y"],
-            width=max(20.0, width) if width is not None else photo["width"],
-            height=max(20.0, height) if height is not None else photo["height"],
+            width=new_w,
+            height=new_h,
             angle_deg=angle_deg if angle_deg is not None else photo["angle_deg"],
-            quarter_turns=quarter_turns if quarter_turns is not None else photo["quarter_turns"],
+            quarter_turns=new_turns,
+            print_width_mm=dims.width_mm,
+            print_height_mm=dims.height_mm,
+            print_format=dims.print_format,
         )
         assert updated is not None
         self._reexport_photo(updated, sheet)
@@ -651,6 +781,9 @@ class FactoryEngine:
         crop_rel = f"batches/{batch['slug']}/02_photos/{photo_id}.jpg"
         thumb_rel = f"batches/{batch['slug']}/.thumbs/{photo_id}_thumb.jpg"
         created = now_iso()
+        safe_w = max(40.0, width)
+        safe_h = max(40.0, height)
+        dims = measure_print(safe_w, safe_h, int(sheet["front_dpi"]), 0)
         photo = {
             "id": photo_id,
             "batch_id": batch["id"],
@@ -658,10 +791,13 @@ class FactoryEngine:
             "position": pos,
             "center_x": center_x,
             "center_y": center_y,
-            "width": max(40.0, width),
-            "height": max(40.0, height),
+            "width": safe_w,
+            "height": safe_h,
             "angle_deg": angle_deg,
             "quarter_turns": 0,
+            "print_width_mm": dims.width_mm,
+            "print_height_mm": dims.height_mm,
+            "print_format": dims.print_format,
             "crop_path": crop_rel,
             "thumb_path": thumb_rel,
             "created_at": created,
@@ -720,11 +856,16 @@ class FactoryEngine:
                 quarter_turns = pred.quarter_turns
                 if quarter_turns:
                     cropped = apply_quarter_turns(cropped, quarter_turns)
+            dims = measure_print(region.width, region.height, int(sheet["front_dpi"]), quarter_turns)
+            photo_meta = self._photo_meta(
+                batch, sheet_id, photo_id, dims, side="front", margins_trimmed=use_trim
+            )
             save_jpg_444(
                 cropped,
                 self.settings.data_dir / crop_rel,
                 quality=self.settings.crop_jpeg_quality,
                 dpi=sheet["front_dpi"],
+                photo_meta=photo_meta,
             )
             save_preview_jpg(cropped, self.settings.data_dir / thumb_rel, max_edge=700)
             self.db.insert_photo(
@@ -739,6 +880,9 @@ class FactoryEngine:
                     "height": region.height,
                     "angle_deg": region.angle_deg,
                     "quarter_turns": quarter_turns,
+                    "print_width_mm": dims.width_mm,
+                    "print_height_mm": dims.height_mm,
+                    "print_format": dims.print_format,
                     "crop_path": crop_rel,
                     "thumb_path": thumb_rel,
                     "created_at": created,
@@ -753,11 +897,14 @@ class FactoryEngine:
         sheet = self.db.get_sheet(sheet_id)
         if sheet is None:
             raise KeyError(f"Sheet {sheet_id} not found")
+        batch = self.db.get_batch(sheet["batch_id"])
+        assert batch is not None
         photos = self.db.list_photos_for_sheet(sheet_id)
         if not photos:
             return {**self.get_sheet_detail(sheet_id), "rotated_count": 0}
         rgb = load_rgb(self.settings.data_dir / sheet["front_path"])
         rotated_count = 0
+        dpi = int(sheet["front_dpi"])
 
         for photo in photos:
             base = crop_rotated_rect(
@@ -772,6 +919,7 @@ class FactoryEngine:
             target_turns = pred.quarter_turns
             if target_turns != (photo["quarter_turns"] % 4):
                 rotated_count += 1
+                dims = measure_print(photo["width"], photo["height"], dpi, target_turns)
                 updated = self.db.update_photo_geometry(
                     photo["id"],
                     center_x=photo["center_x"],
@@ -780,14 +928,19 @@ class FactoryEngine:
                     height=photo["height"],
                     angle_deg=photo["angle_deg"],
                     quarter_turns=target_turns,
+                    print_width_mm=dims.width_mm,
+                    print_height_mm=dims.height_mm,
+                    print_format=dims.print_format,
                 )
                 assert updated is not None
                 cropped = apply_quarter_turns(base, target_turns)
+                photo_meta = self._photo_meta(batch, sheet_id, updated["id"], dims, side="front")
                 save_jpg_444(
                     cropped,
                     self.settings.data_dir / updated["crop_path"],
                     quality=self.settings.crop_jpeg_quality,
-                    dpi=sheet["front_dpi"],
+                    dpi=dpi,
+                    photo_meta=photo_meta,
                 )
                 save_preview_jpg(cropped, self.settings.data_dir / updated["thumb_path"], max_edge=700)
 
@@ -797,13 +950,17 @@ class FactoryEngine:
         sheet = self.db.get_sheet(sheet_id)
         if sheet is None:
             raise KeyError(f"Sheet {sheet_id} not found")
+        batch = self.db.get_batch(sheet["batch_id"])
+        assert batch is not None
         photos = self.db.list_photos_for_sheet(sheet_id)
         if not photos:
             return self.get_sheet_detail(sheet_id)
         rgb = load_rgb(self.settings.data_dir / sheet["front_path"])
+        dpi = int(sheet["front_dpi"])
 
         def work(photo: dict[str, Any]) -> None:
             new_turns = (photo["quarter_turns"] + delta_turns) % 4
+            dims = measure_print(photo["width"], photo["height"], dpi, new_turns)
             updated = self.db.update_photo_geometry(
                 photo["id"],
                 center_x=photo["center_x"],
@@ -812,6 +969,9 @@ class FactoryEngine:
                 height=photo["height"],
                 angle_deg=photo["angle_deg"],
                 quarter_turns=new_turns,
+                print_width_mm=dims.width_mm,
+                print_height_mm=dims.height_mm,
+                print_format=dims.print_format,
             )
             assert updated is not None
             cropped = upright_crop(
@@ -823,11 +983,13 @@ class FactoryEngine:
                 updated["angle_deg"],
                 updated["quarter_turns"],
             )
+            photo_meta = self._photo_meta(batch, sheet_id, updated["id"], dims, side="front")
             save_jpg_444(
                 cropped,
                 self.settings.data_dir / updated["crop_path"],
                 quality=self.settings.crop_jpeg_quality,
-                dpi=sheet["front_dpi"],
+                dpi=dpi,
+                photo_meta=photo_meta,
             )
             save_preview_jpg(cropped, self.settings.data_dir / updated["thumb_path"], max_edge=700)
 

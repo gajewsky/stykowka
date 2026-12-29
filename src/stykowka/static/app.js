@@ -249,7 +249,10 @@
       const frameNo = String(idx + 1).padStart(2, "0");
       const dispW = p.quarter_turns % 2 ? p.height : p.width;
       const dispH = p.quarter_turns % 2 ? p.width : p.height;
-      const dims = `${Math.round(dispW)}×${Math.round(dispH)} px · ${p.angle_deg.toFixed(1)}°`;
+      const sizeLabel = p.print_width_mm && p.print_height_mm
+        ? `${p.print_format} (${Math.round(p.print_width_mm)}×${Math.round(p.print_height_mm)} mm) · `
+        : "";
+      const dims = `${sizeLabel}${Math.round(dispW)}×${Math.round(dispH)} px`;
 
       card.innerHTML = `
         <div class="print-stage ${hasBack ? "has-back" : ""}" data-zoom="${p.id}">
@@ -594,8 +597,11 @@
 
     const dispW = p.quarter_turns % 2 ? p.height : p.width;
     const dispH = p.quarter_turns % 2 ? p.width : p.height;
+    const sizeLabel = p.print_width_mm && p.print_height_mm
+      ? `${p.print_format} (${p.print_width_mm.toFixed(1)}×${p.print_height_mm.toFixed(1)} mm) · `
+      : "";
     $("lb-id").textContent = `${p.id}.jpg${showingBack ? " · BACK" : ""}`;
-    $("lb-dims").textContent = `${Math.round(dispW)}×${Math.round(dispH)} px · ${p.angle_deg.toFixed(1)}° · ${idx + 1}/${sheet.photos.length}`;
+    $("lb-dims").textContent = `${sizeLabel}${Math.round(dispW)}×${Math.round(dispH)} px · ${p.angle_deg.toFixed(1)}° · ${idx + 1}/${sheet.photos.length}`;
     $("lb-img").src = `/media/${imgPath}?v=${bust}`;
     $("lb-open-raw").href = `/media/${imgPath}?v=${bust}`;
 

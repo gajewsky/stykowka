@@ -57,6 +57,9 @@ CREATE TABLE IF NOT EXISTS photos (
     height REAL NOT NULL,
     angle_deg REAL NOT NULL,
     quarter_turns INTEGER NOT NULL DEFAULT 0,
+    print_width_mm REAL,
+    print_height_mm REAL,
+    print_format TEXT NOT NULL DEFAULT '',
     crop_path TEXT NOT NULL,
     thumb_path TEXT NOT NULL,
     back_crop_path TEXT,
@@ -115,6 +118,13 @@ class FactoryDB:
                 conn.execute("ALTER TABLE batches ADD COLUMN people_hint TEXT NOT NULL DEFAULT ''")
             if "auto_orient" not in cols:
                 conn.execute("ALTER TABLE batches ADD COLUMN auto_orient INTEGER NOT NULL DEFAULT 1")
+            pcols = {row["name"] for row in conn.execute("PRAGMA table_info(photos)").fetchall()}
+            if "print_width_mm" not in pcols:
+                conn.execute("ALTER TABLE photos ADD COLUMN print_width_mm REAL")
+            if "print_height_mm" not in pcols:
+                conn.execute("ALTER TABLE photos ADD COLUMN print_height_mm REAL")
+            if "print_format" not in pcols:
+                conn.execute("ALTER TABLE photos ADD COLUMN print_format TEXT NOT NULL DEFAULT ''")
 
     def list_batches(self) -> list[dict[str, Any]]:
         with self.connect() as conn:
@@ -318,8 +328,9 @@ class FactoryDB:
                 INSERT INTO photos (
                     id, batch_id, sheet_id, position,
                     center_x, center_y, width, height, angle_deg, quarter_turns,
+                    print_width_mm, print_height_mm, print_format,
                     crop_path, thumb_path, created_at, updated_at
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 """,
                 (
                     photo["id"],
@@ -332,6 +343,9 @@ class FactoryDB:
                     photo["height"],
                     photo["angle_deg"],
                     photo["quarter_turns"],
+                    photo.get("print_width_mm"),
+                    photo.get("print_height_mm"),
+                    photo.get("print_format", ""),
                     photo["crop_path"],
                     photo["thumb_path"],
                     photo["created_at"],
@@ -378,18 +392,62 @@ class FactoryDB:
         height: float,
         angle_deg: float,
         quarter_turns: int,
+        print_width_mm: float | None = None,
+        print_height_mm: float | None = None,
+        print_format: str | None = None,
     ) -> dict[str, Any] | None:
         with self.connect() as conn:
             conn.execute(
                 """
                 UPDATE photos
                 SET center_x = ?, center_y = ?, width = ?, height = ?,
-                    angle_deg = ?, quarter_turns = ?, updated_at = ?
+                    angle_deg = ?, quarter_turns = ?,
+                    print_width_mm = COALESCE(?, print_width_mm),
+                    print_height_mm = COALESCE(?, print_height_mm),
+                    print_format = COALESCE(?, print_format),
+                    updated_at = ?
                 WHERE id = ?
                 """,
-                (center_x, center_y, width, height, angle_deg, quarter_turns % 4, now_iso(), photo_id),
+                (
+                    center_x,
+                    center_y,
+                    width,
+                    height,
+                    angle_deg,
+                    quarter_turns % 4,
+                    print_width_mm,
+                    print_height_mm,
+                    print_format,
+                    now_iso(),
+                    photo_id,
+                ),
             )
         return self.get_photo(photo_id)
+
+    def update_photo_print_meta(
+        self,
+        photo_id: str,
+        *,
+        print_width_mm: float,
+        print_height_mm: float,
+        print_format: str,
+    ) -> None:
+        with self.connect() as conn:
+            conn.execute(
+                """
+                UPDATE photos
+                SET print_width_mm = ?, print_height_mm = ?, print_format = ?
+                WHERE id = ?
+                """,
+                (print_width_mm, print_height_mm, print_format, photo_id),
+            )
+
+    def list_photos_missing_print_meta(self) -> list[dict[str, Any]]:
+        with self.connect() as conn:
+            rows = conn.execute(
+                "SELECT * FROM photos WHERE print_width_mm IS NULL OR print_format = ''"
+            ).fetchall()
+            return [dict(r) for r in rows]
 
     def update_photo_back(
         self,

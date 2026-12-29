@@ -81,6 +81,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
 
     db = FactoryDB(cfg.db_path)
     engine = FactoryEngine(cfg, db)
+    engine.backfill_print_metadata()
 
     app = FastAPI(title="Stykówka — Contact Sheet Scanning Station", version="0.3.0")
     app.state.engine = engine
