@@ -505,6 +505,12 @@ button, select, input, textarea {
   background: var(--surface-hover);
   color: var(--amber);
 }
+.segmented-sheet .seg-btn {
+  height: 30px;
+  font-family: var(--font-sans);
+  font-size: 0.8rem;
+  padding: 0 11px;
+}
 
 .compact-select {
   height: 36px;

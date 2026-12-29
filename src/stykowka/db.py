@@ -22,7 +22,7 @@ CREATE TABLE IF NOT EXISTS batches (
     era_hint TEXT NOT NULL DEFAULT '',
     location_hint TEXT NOT NULL DEFAULT '',
     people_hint TEXT NOT NULL DEFAULT '',
-    trim_margins INTEGER NOT NULL DEFAULT 1,
+    trim_margins INTEGER NOT NULL DEFAULT 0,
     auto_orient INTEGER NOT NULL DEFAULT 1,
     front_dpi INTEGER NOT NULL DEFAULT 600,
     created_at TEXT NOT NULL
@@ -43,6 +43,7 @@ CREATE TABLE IF NOT EXISTS sheets (
     back_height INTEGER,
     back_dpi INTEGER,
     back_flip_axis TEXT NOT NULL DEFAULT 'in_place',
+    trim_margins INTEGER NOT NULL DEFAULT 0,
     created_at TEXT NOT NULL
 );
 
@@ -125,6 +126,9 @@ class FactoryDB:
                 conn.execute("ALTER TABLE photos ADD COLUMN print_height_mm REAL")
             if "print_format" not in pcols:
                 conn.execute("ALTER TABLE photos ADD COLUMN print_format TEXT NOT NULL DEFAULT ''")
+            scols = {row["name"] for row in conn.execute("PRAGMA table_info(sheets)").fetchall()}
+            if "trim_margins" not in scols:
+                conn.execute("ALTER TABLE sheets ADD COLUMN trim_margins INTEGER NOT NULL DEFAULT 0")
 
     def list_batches(self) -> list[dict[str, Any]]:
         with self.connect() as conn:
@@ -163,7 +167,7 @@ class FactoryDB:
         era_hint: str = "",
         location_hint: str = "",
         people_hint: str = "",
-        trim_margins: bool = True,
+        trim_margins: bool = False,
         auto_orient: bool = True,
         front_dpi: int = 600,
     ) -> dict[str, Any]:
@@ -251,8 +255,8 @@ class FactoryDB:
                 """
                 INSERT INTO sheets (
                     id, batch_id, sheet_num, front_path, front_preview_path,
-                    front_width, front_height, front_dpi, created_at
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    front_width, front_height, front_dpi, trim_margins, created_at
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 """,
                 (
                     sheet["id"],
@@ -263,8 +267,16 @@ class FactoryDB:
                     sheet["front_width"],
                     sheet["front_height"],
                     sheet["front_dpi"],
+                    1 if sheet.get("trim_margins") else 0,
                     sheet["created_at"],
                 ),
+            )
+
+    def update_sheet_trim(self, sheet_id: str, *, trim_margins: bool) -> None:
+        with self.connect() as conn:
+            conn.execute(
+                "UPDATE sheets SET trim_margins = ? WHERE id = ?",
+                (1 if trim_margins else 0, sheet_id),
             )
 
     def update_sheet_back(

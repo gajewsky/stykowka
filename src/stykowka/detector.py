@@ -40,7 +40,7 @@ class DetectorConfig:
     edge_inset_px: float = 1.0
     recovery_min_fill_ratio: float = 0.9
     recovery_min_area_gain: float = 1.12
-    trim_margins: bool = True
+    trim_margins: bool = False
     trim_patch_edge: int = 1200
     trim_light_drops: tuple[int, ...] = (12, 30)
     trim_line_fill: float = 0.9

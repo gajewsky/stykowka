@@ -404,11 +404,17 @@ class FactoryEngine:
 
     # ---- Front sheet pipeline ----
 
-    def start_scan_front(self, batch_id: str, dpi: int | None = None) -> None:
+    def start_scan_front(
+        self,
+        batch_id: str,
+        dpi: int | None = None,
+        trim_margins: bool | None = None,
+    ) -> None:
         batch = self.db.get_batch(batch_id)
         if batch is None:
             raise KeyError(f"Batch {batch_id} not found")
         resolved_dpi = dpi or int(batch["front_dpi"]) or self.settings.front_dpi
+        use_trim = bool(batch["trim_margins"]) if trim_margins is None else bool(trim_margins)
         self._begin_job("scanning_front", f"Scanning front ({resolved_dpi} DPI)…")
 
         def worker() -> None:
@@ -416,7 +422,7 @@ class FactoryEngine:
                 rgb, _dev = self._scan_to_temp_image(resolved_dpi)
                 self._set_phase("processing", "Detecting, straightening, and saving JPG 4:4:4…")
                 t_proc = time.perf_counter()
-                sheet_id, count = self._ingest_front_rgb(batch, rgb, resolved_dpi)
+                sheet_id, count = self._ingest_front_rgb(batch, rgb, resolved_dpi, trim_margins=use_trim)
                 logger.info("Processed %s (%d photos) in %.2fs", sheet_id, count, time.perf_counter() - t_proc)
                 warn = count == 0
                 msg = (
@@ -464,19 +470,27 @@ class FactoryEngine:
         )
         return self.get_sheet_detail(sheet_id)
 
-    def _ingest_front_rgb(self, batch: dict[str, Any], rgb: np.ndarray, dpi: int) -> tuple[str, int]:
+    def _ingest_front_rgb(
+        self,
+        batch: dict[str, Any],
+        rgb: np.ndarray,
+        dpi: int,
+        *,
+        trim_margins: bool | None = None,
+    ) -> tuple[str, int]:
         bdir = self.batch_dir(batch)
         self.write_batch_yaml(batch)
 
         sheet_num = self.db.next_sheet_number(batch["id"])
         sheet_id = f"{batch['id']}_S{sheet_num:03d}"
         height, width = rgb.shape[:2]
+        use_trim = bool(batch["trim_margins"]) if trim_margins is None else bool(trim_margins)
 
         raw_rel = f"batches/{batch['slug']}/01_raw_sheets/{sheet_id}_front.jpg"
         prev_rel = f"batches/{batch['slug']}/.thumbs/{sheet_id}_front_preview.jpg"
 
         # Overlap raw sheet save, preview save, OpenCV detection, and crop/ONNX export in one pool!
-        detector = OpenCvPhotoDetector(DetectorConfig(trim_margins=bool(batch["trim_margins"])))
+        detector = OpenCvPhotoDetector(DetectorConfig(trim_margins=use_trim))
         use_auto_orient = bool(batch.get("auto_orient", 1)) and self.orientator.available
         created = now_iso()
 
@@ -499,7 +513,9 @@ class FactoryEngine:
                 if quarter_turns:
                     cropped = apply_quarter_turns(cropped, quarter_turns)
             dims = measure_print(region.width, region.height, dpi, quarter_turns)
-            photo_meta = self._photo_meta(batch, sheet_id, photo_id, dims, side="front")
+            photo_meta = self._photo_meta(
+                batch, sheet_id, photo_id, dims, side="front", margins_trimmed=use_trim
+            )
             save_jpg_444(
                 cropped,
                 self.settings.data_dir / crop_rel,
@@ -561,6 +577,7 @@ class FactoryEngine:
                 "front_width": width,
                 "front_height": height,
                 "front_dpi": dpi,
+                "trim_margins": use_trim,
                 "created_at": created,
             }
         )
@@ -851,12 +868,13 @@ class FactoryEngine:
             raise KeyError(f"Sheet {sheet_id} not found")
         batch = self.db.get_batch(sheet["batch_id"])
         assert batch is not None
-        use_trim = bool(batch["trim_margins"]) if trim_margins is None else trim_margins
+        use_trim = bool(batch["trim_margins"]) if trim_margins is None else bool(trim_margins)
 
         # Remove existing photos for this sheet first.
         for existing in self.db.list_photos_for_sheet(sheet_id):
             self.delete_photo(existing["id"])
 
+        self.db.update_sheet_trim(sheet_id, trim_margins=use_trim)
         rgb = load_rgb(self.settings.data_dir / sheet["front_path"])
         detector = OpenCvPhotoDetector(DetectorConfig(trim_margins=use_trim))
         regions = detector.detect(rgb)

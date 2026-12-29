@@ -14,6 +14,7 @@
     lastEventId: -1,
     soundEnabled: localStorage.getItem("stykowka.sound") !== "0",
     selectedDpi: 600,
+    trimMargins: false,
     editingBatchId: null,
     lightboxPhotoId: null,
     lightboxSide: "front",
@@ -104,6 +105,13 @@
     $("front-dpi-hint").textContent = `${state.selectedDpi} DPI · JPG 4:4:4`;
   }
 
+  function setTrimToggle(enabled) {
+    state.trimMargins = Boolean(enabled);
+    document.querySelectorAll("#trim-segmented .seg-btn").forEach((btn) => {
+      btn.classList.toggle("active", (btn.dataset.trim === "1") === state.trimMargins);
+    });
+  }
+
   // ---- Renderers ----
   function renderBatches() {
     const sel = $("batch-select");
@@ -132,6 +140,7 @@
     if (active) {
       localStorage.setItem("stykowka.batchId", active.id);
       setDpi(active.front_dpi || 600);
+      setTrimToggle(Boolean(active.trim_margins));
       $("stats-batch").textContent =
         `${active.id}: ${pluralPhotos(active.photo_count)}` +
         (active.back_count ? ` · ${active.back_count} back` : "");
@@ -230,6 +239,9 @@
         ? ` · paired backs: ${sheet.back_count}/${sheet.photos.length}`
         : " · no backs (press R to scan reverse side)");
     $("sheet-actions").classList.remove("hidden");
+    const isTrimmed = Boolean(sheet.trim_margins);
+    $("btn-redetect-keep").classList.toggle("active", !isTrimmed);
+    $("btn-redetect-trim").classList.toggle("active", isTrimmed);
 
     if (!sheet.photos.length) {
       grid.innerHTML = `
@@ -378,7 +390,11 @@
       state.status = await api("/api/scan/front", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ batch_id: state.activeBatchId, dpi: state.selectedDpi }),
+        body: JSON.stringify({
+          batch_id: state.activeBatchId,
+          dpi: state.selectedDpi,
+          trim_margins: state.trimMargins,
+        }),
       });
       renderStatus();
     } catch (err) {
@@ -523,7 +539,7 @@
     $("f-batch-era").value = batch ? batch.era_hint : "";
     $("f-batch-loc").value = batch ? batch.location_hint : "";
     $("f-batch-dpi").value = String(batch ? batch.front_dpi : 600);
-    $("f-batch-trim").checked = batch ? Boolean(batch.trim_margins) : true;
+    $("f-batch-trim").checked = batch ? Boolean(batch.trim_margins) : false;
     $("f-batch-orient").checked = batch ? batch.auto_orient !== 0 : true;
     $("modal-batch").classList.remove("hidden");
     $("f-batch-name").focus();
@@ -956,6 +972,25 @@
   });
   document.querySelectorAll("#dpi-segmented .seg-btn").forEach((btn) => {
     btn.addEventListener("click", () => setDpi(btn.dataset.dpi));
+  });
+  document.querySelectorAll("#trim-segmented .seg-btn").forEach((btn) => {
+    btn.addEventListener("click", async () => {
+      const enabled = btn.dataset.trim === "1";
+      setTrimToggle(enabled);
+      if (state.activeBatchId) {
+        try {
+          await api(`/api/batches/${state.activeBatchId}`, {
+            method: "PATCH",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ trim_margins: enabled }),
+          });
+          const b = getActiveBatch();
+          if (b) b.trim_margins = enabled ? 1 : 0;
+        } catch (err) {
+          showToast(err.message, "err");
+        }
+      }
+    });
   });
   $("btn-new-batch").addEventListener("click", () => openBatchModal(null));
   $("btn-edit-batch").addEventListener("click", () => {

@@ -27,7 +27,7 @@ class BatchCreateIn(BaseModel):
     era_hint: str = ""
     location_hint: str = ""
     people_hint: str = ""
-    trim_margins: bool = True
+    trim_margins: bool = False
     auto_orient: bool = True
     front_dpi: int = Field(default=600, ge=50, le=4800)
 
@@ -46,6 +46,7 @@ class BatchUpdateIn(BaseModel):
 class ScanFrontIn(BaseModel):
     batch_id: str
     dpi: int | None = Field(default=None, ge=50, le=4800)
+    trim_margins: bool | None = None
 
 
 class ScanBackIn(BaseModel):
@@ -121,7 +122,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     @app.post("/api/scan/front", status_code=202)
     def scan_front(body: ScanFrontIn) -> dict[str, Any]:
         try:
-            engine.start_scan_front(body.batch_id, dpi=body.dpi)
+            engine.start_scan_front(body.batch_id, dpi=body.dpi, trim_margins=body.trim_margins)
         except KeyError as exc:
             raise HTTPException(status_code=404, detail=str(exc)) from exc
         except RuntimeError as exc:

@@ -101,6 +101,14 @@
           </div>
         </div>
 
+        <div class="control-block">
+          <span class="control-label">Edge trim</span>
+          <div id="trim-segmented" class="segmented" role="radiogroup" aria-label="Trim white margins and paper edge">
+            <button type="button" class="seg-btn active" data-trim="0">Off</button>
+            <button type="button" class="seg-btn" data-trim="1">On</button>
+          </div>
+        </div>
+
         <label class="control-block">
           <span class="control-label">Back flip mode</span>
           <select id="flip-select" class="compact-select">
@@ -149,12 +157,10 @@
               </svg>
               <span>Edit crops</span>
             </button>
-            <button id="btn-redetect-keep" class="btn btn-ghost" title="Re-detect while preserving vintage white borders">
-              <span>Keep borders</span>
-            </button>
-            <button id="btn-redetect-trim" class="btn btn-ghost" title="Re-detect and trim thin white margins">
-              <span>Trim edges</span>
-            </button>
+            <div id="sheet-trim-toggle" class="segmented segmented-sheet" role="radiogroup" aria-label="Sheet edge trim mode">
+              <button type="button" id="btn-redetect-keep" class="seg-btn" title="Re-detect keeping full paper edges and vintage borders">Keep borders</button>
+              <button type="button" id="btn-redetect-trim" class="seg-btn" title="Re-detect trimming white margins and ~0.4 mm paper edge">Trim edges</button>
+            </div>
             <button id="btn-delete-sheet" class="icon-btn icon-btn-danger" title="Delete entire sheet" aria-label="Delete sheet">
               <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round">
                 <path d="M3 6h18"/><path d="M19 6v14c0 1-1 2-2 2H7c-1 0-2-1-2-2V6"/><path d="M8 6V4c0-1 1-2 2-2h4c1 0 2 1 2 2v2"/>
@@ -230,8 +236,8 @@
           </label>
           <div class="field-checks">
             <label class="field-check">
-              <input id="f-batch-trim" type="checkbox" checked>
-              <span>Trim thin white margins</span>
+              <input id="f-batch-trim" type="checkbox">
+              <span>Trim edges &amp; thin white margins (~0.4 mm)</span>
             </label>
             <label class="field-check">
               <input id="f-batch-orient" type="checkbox" checked>
