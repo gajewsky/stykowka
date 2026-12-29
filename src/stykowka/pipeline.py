@@ -81,7 +81,7 @@ class FactoryEngine:
         self._probe_cache: tuple[float, bool, str, list[ScannerDevice]] | None = None
 
         self._phase: str = "idle"  # idle | scanning_front | scanning_back | processing
-        self._phase_message: str = "Gotowy"
+        self._phase_message: str = "Ready"
         self._phase_started_at: float | None = None
         self._last_event_id: int = 0
         self._last_ok: bool | None = None
@@ -139,14 +139,14 @@ class FactoryEngine:
             if self._probe_cache:
                 _, found, msg, devices = self._probe_cache
                 return found, msg, devices
-            return True, "Skaner zajęty", []
+            return True, "Scanner busy", []
 
         try:
             devices = self.scanner.list_devices()
             if devices:
                 result = (True, devices[0].description, devices)
             else:
-                result = (False, "Nie wykryto skanera USB", [])
+                result = (False, "No USB scanner detected", [])
         except ScannerError as exc:
             result = (False, str(exc), [])
         finally:
@@ -181,7 +181,7 @@ class FactoryEngine:
     def _begin_job(self, phase: str, message: str) -> None:
         with self._state_lock:
             if self._phase != "idle":
-                raise RuntimeError("Skanowanie lub przetwarzanie już trwa")
+                raise RuntimeError("A scan or processing job is already running")
             self._phase = phase
             self._phase_message = message
             self._phase_started_at = time.monotonic()
@@ -201,7 +201,7 @@ class FactoryEngine:
     ) -> None:
         with self._state_lock:
             self._phase = "idle"
-            self._phase_message = "Gotowy"
+            self._phase_message = "Ready"
             self._phase_started_at = None
             self._last_event_id += 1
             self._last_ok = ok
@@ -214,7 +214,7 @@ class FactoryEngine:
 
     def _scan_to_temp_tiff(self, dpi: int) -> tuple[np.ndarray, str]:
         if not self._device_lock.acquire(timeout=30.0):
-            raise ScannerError("Skaner jest zajęty")
+            raise ScannerError("Scanner is busy")
         try:
             with tempfile.TemporaryDirectory(prefix="photo_scan_") as tmpdir:
                 tiff_path = Path(tmpdir) / "capture.tif"
@@ -244,31 +244,31 @@ class FactoryEngine:
     def start_scan_front(self, batch_id: str, dpi: int | None = None) -> None:
         batch = self.db.get_batch(batch_id)
         if batch is None:
-            raise KeyError(f"Nie znaleziono wsadu {batch_id}")
+            raise KeyError(f"Batch {batch_id} not found")
         resolved_dpi = dpi or int(batch["front_dpi"]) or self.settings.front_dpi
-        self._begin_job("scanning_front", f"Skanowanie awersu ({resolved_dpi} DPI)...")
+        self._begin_job("scanning_front", f"Scanning front ({resolved_dpi} DPI)…")
 
         def worker() -> None:
             try:
                 rgb, _dev = self._scan_to_temp_tiff(resolved_dpi)
-                self._set_phase("processing", "Wykrywanie, prostowanie i zapis JPG 4:4:4...")
+                self._set_phase("processing", "Detecting, straightening, and saving JPG 4:4:4…")
                 sheet_id, count = self._ingest_front_rgb(batch, rgb, resolved_dpi)
                 self._finish_job(
                     ok=True,
-                    message=f"Zapisano arkusz {sheet_id} — wykryto {count} zdjęć",
+                    message=f"Saved sheet {sheet_id} — detected {count} {'photo' if count == 1 else 'photos'}",
                     sheet_id=sheet_id,
                     action="front",
                 )
             except Exception as exc:
                 logger.exception("Front scan failed")
-                self._finish_job(ok=False, message=f"Błąd skanowania: {exc}", action="front")
+                self._finish_job(ok=False, message=f"Scan failed: {exc}", action="front")
 
         threading.Thread(target=worker, name="scan-front", daemon=True).start()
 
     def import_front_file(self, batch_id: str, source_path: Path, dpi: int | None = None) -> dict[str, Any]:
         batch = self.db.get_batch(batch_id)
         if batch is None:
-            raise KeyError(f"Nie znaleziono wsadu {batch_id}")
+            raise KeyError(f"Batch {batch_id} not found")
         resolved_dpi = dpi or int(batch["front_dpi"]) or self.settings.front_dpi
         with Image.open(source_path) as im:
             im_dpi = im.info.get("dpi")
@@ -278,7 +278,7 @@ class FactoryEngine:
         sheet_id, count = self._ingest_front_rgb(batch, rgb, resolved_dpi)
         self._finish_job(
             ok=True,
-            message=f"Zaimportowano arkusz {sheet_id} — wykryto {count} zdjęć",
+            message=f"Imported sheet {sheet_id} — detected {count} {'photo' if count == 1 else 'photos'}",
             sheet_id=sheet_id,
             action="import",
         )
@@ -388,20 +388,20 @@ class FactoryEngine:
     ) -> None:
         sheet = self.db.get_sheet(sheet_id)
         if sheet is None:
-            raise KeyError(f"Nie znaleziono arkusza {sheet_id}")
+            raise KeyError(f"Sheet {sheet_id} not found")
         batch = self.db.get_batch(sheet["batch_id"])
         assert batch is not None
         resolved_dpi = dpi or self.settings.back_dpi
-        self._begin_job("scanning_back", f"Skanowanie rewersów dla {sheet_id} ({resolved_dpi} DPI)...")
+        self._begin_job("scanning_back", f"Scanning backs for {sheet_id} ({resolved_dpi} DPI)…")
 
         def worker() -> None:
             try:
                 rgb, _dev = self._scan_to_temp_tiff(resolved_dpi)
-                self._set_phase("processing", "Parowanie rewersów z awersami...")
+                self._set_phase("processing", "Pairing back scans with front photos…")
                 paired_count = self._ingest_back_rgb(batch, sheet, rgb, resolved_dpi, flip_axis)
                 self._finish_job(
                     ok=True,
-                    message=f"Sparowano {paired_count} rewersów dla arkusza {sheet_id}",
+                    message=f"Paired {paired_count} {'back' if paired_count == 1 else 'backs'} for sheet {sheet_id}",
                     sheet_id=sheet_id,
                     action="back",
                 )
@@ -409,7 +409,7 @@ class FactoryEngine:
                 logger.exception("Back scan failed")
                 self._finish_job(
                     ok=False,
-                    message=f"Błąd skanowania rewersu: {exc}",
+                    message=f"Back scan failed: {exc}",
                     sheet_id=sheet_id,
                     action="back",
                 )
@@ -554,7 +554,7 @@ class FactoryEngine:
     ) -> dict[str, Any]:
         photo = self.db.get_photo(photo_id)
         if photo is None:
-            raise KeyError(f"Nie znaleziono zdjęcia {photo_id}")
+            raise KeyError(f"Photo {photo_id} not found")
         sheet = self.db.get_sheet(photo["sheet_id"])
         assert sheet is not None
         updated = self.db.update_photo_geometry(
@@ -582,7 +582,7 @@ class FactoryEngine:
     ) -> dict[str, Any]:
         sheet = self.db.get_sheet(sheet_id)
         if sheet is None:
-            raise KeyError(f"Nie znaleziono arkusza {sheet_id}")
+            raise KeyError(f"Sheet {sheet_id} not found")
         batch = self.db.get_batch(sheet["batch_id"])
         assert batch is not None
         pos = self.db.next_photo_position(sheet_id)
@@ -625,7 +625,7 @@ class FactoryEngine:
     def redetect_sheet(self, sheet_id: str, *, trim_margins: bool | None = None) -> dict[str, Any]:
         sheet = self.db.get_sheet(sheet_id)
         if sheet is None:
-            raise KeyError(f"Nie znaleziono arkusza {sheet_id}")
+            raise KeyError(f"Sheet {sheet_id} not found")
         batch = self.db.get_batch(sheet["batch_id"])
         assert batch is not None
         use_trim = bool(batch["trim_margins"]) if trim_margins is None else trim_margins
@@ -682,7 +682,7 @@ class FactoryEngine:
     def rotate_all_photos(self, sheet_id: str, delta_turns: int = 1) -> dict[str, Any]:
         sheet = self.db.get_sheet(sheet_id)
         if sheet is None:
-            raise KeyError(f"Nie znaleziono arkusza {sheet_id}")
+            raise KeyError(f"Sheet {sheet_id} not found")
         photos = self.db.list_photos_for_sheet(sheet_id)
         if not photos:
             return self.get_sheet_detail(sheet_id)
@@ -736,6 +736,6 @@ class FactoryEngine:
     def get_sheet_detail(self, sheet_id: str) -> dict[str, Any]:
         sheet = self.db.get_sheet(sheet_id)
         if sheet is None:
-            raise KeyError(f"Nie znaleziono arkusza {sheet_id}")
+            raise KeyError(f"Sheet {sheet_id} not found")
         photos = self.db.list_photos_for_sheet(sheet_id)
         return {**sheet, "photos": photos}

@@ -83,10 +83,7 @@
   }
 
   function pluralPhotos(n) {
-    if (n === 1) return "1 zdjęcie";
-    const mod10 = n % 10, mod100 = n % 100;
-    if (mod10 >= 2 && mod10 <= 4 && !(mod100 >= 12 && mod100 <= 14)) return `${n} zdjęcia`;
-    return `${n} zdjęć`;
+    return n === 1 ? "1 photo" : `${n} photos`;
   }
 
   function setDpi(dpi) {
@@ -104,10 +101,10 @@
     if (!state.batches.length) {
       const opt = document.createElement("option");
       opt.value = "";
-      opt.textContent = "Utwórz pierwszy wsad…";
+      opt.textContent = "Create your first batch…";
       sel.appendChild(opt);
       state.activeBatchId = "";
-      $("stats-batch").textContent = "0 zdjęć";
+      $("stats-batch").textContent = "0 photos";
       $("batch-path-hint").textContent = "";
       return;
     }
@@ -127,7 +124,7 @@
       setDpi(active.front_dpi || 600);
       $("stats-batch").textContent =
         `${active.id}: ${pluralPhotos(active.photo_count)}` +
-        (active.back_count ? ` · ${active.back_count} rew.` : "");
+        (active.back_count ? ` · ${active.back_count} back` : "");
       $("batch-path-hint").textContent = active.slug;
     }
   }
@@ -136,7 +133,7 @@
     const list = $("sheets-list");
     list.innerHTML = "";
     if (!state.sheets.length) {
-      list.innerHTML = `<p class="sheet-sub">Brak arkuszy w tym wsadzie.</p>`;
+      list.innerHTML = `<p class="sheet-sub">No sheets in this batch yet.</p>`;
       return;
     }
     state.sheets.forEach((s) => {
@@ -148,7 +145,7 @@
         <div>
           <div class="roll-id">${s.id}</div>
           <div class="roll-sub">${pluralPhotos(s.photos.length)} · ${s.front_dpi} DPI</div>
-          <div class="roll-sub ${s.back_path ? "roll-back-ok" : ""}">${s.back_path ? `Rewers (${s.back_count})` : "Bez rewersu"}</div>
+          <div class="roll-sub ${s.back_path ? "roll-back-ok" : ""}">${s.back_path ? `Backs (${s.back_count})` : "No backs"}</div>
         </div>
       `;
       btn.addEventListener("click", () => {
@@ -167,32 +164,32 @@
     grid.innerHTML = "";
 
     if (!sheet) {
-      $("sheet-title").textContent = "Stół podświetlany gotowy";
+      $("sheet-title").textContent = "Light table ready";
       $("sheet-meta").textContent =
-        "Połóż 3–4 zdjęcia na szybie z czarnym brystolem pod pokrywą i naciśnij Spację — albo upuść plik arkusza na stół.";
+        "Place 3–4 prints on the bed with the black bristol backdrop and press Space — or drop a sheet image onto the table.";
       $("sheet-actions").classList.add("hidden");
       grid.innerHTML = `
         <div class="empty-mat">
-          <p class="empty-mat-title">Brak arkuszy w wybranym wsadzie</p>
-          <p class="empty-mat-sub">Ustaw odbitki z odstępem ok. 5 mm, zamknij pokrywę z czarnym brystolem i wciśnij Spację. Wycięte kadry JPG 4:4:4 pojawią się tutaj automatycznie.</p>
+          <p class="empty-mat-title">No sheets in this batch</p>
+          <p class="empty-mat-sub">Arrange prints with ~5 mm spacing, close the lid with the black bristol sheet, and press Space. Straightened JPG 4:4:4 crops appear here automatically.</p>
         </div>
       `;
       return;
     }
 
-    $("sheet-title").textContent = `Arkusz ${sheet.id}`;
+    $("sheet-title").textContent = `Sheet ${sheet.id}`;
     $("sheet-meta").textContent =
       `${pluralPhotos(sheet.photos.length)} · ${sheet.front_width}×${sheet.front_height} px @ ${sheet.front_dpi} DPI` +
       (sheet.back_path
-        ? ` · sparowane rewersy: ${sheet.back_count}/${sheet.photos.length}`
-        : " · brak rewersu (naciśnij R, aby zeskanować tył)");
+        ? ` · paired backs: ${sheet.back_count}/${sheet.photos.length}`
+        : " · no backs (press R to scan reverse side)");
     $("sheet-actions").classList.remove("hidden");
 
     if (!sheet.photos.length) {
       grid.innerHTML = `
         <div class="empty-mat">
-          <p class="empty-mat-title">Nie wykryto kadrów automatycznie</p>
-          <p class="empty-mat-sub">Kliknij „Edytuj ramki”, aby zaznaczyć zdjęcia ręcznie na podglądzie szyby.</p>
+          <p class="empty-mat-title">No prints detected automatically</p>
+          <p class="empty-mat-sub">Click “Edit crops” to draw frames manually on the bed preview.</p>
         </div>
       `;
       return;
@@ -210,7 +207,7 @@
         <div class="print-stage ${hasBack ? "has-back" : ""}" data-zoom="${p.id}">
           <span class="frame-num">${frameNo}</span>
           <img src="/media/${p.thumb_path}?v=${bust}" alt="${p.id}">
-          ${hasBack ? `<img src="/media/${p.back_thumb_path}?v=${bust}" alt="${p.id} rewers"><span class="back-tag">Rewers</span>` : ""}
+          ${hasBack ? `<img src="/media/${p.back_thumb_path}?v=${bust}" alt="${p.id} back"><span class="back-tag">Back</span>` : ""}
         </div>
         <div class="print-meta">
           <div class="print-id-block">
@@ -218,9 +215,9 @@
             <div class="print-dims">${dims}</div>
           </div>
           <div class="print-actions">
-            <button type="button" class="icon-btn" data-rot="${p.id}" title="Obróć 90° w prawo" aria-label="Obróć 90 stopni">${ICON_ROTATE}</button>
-            <button type="button" class="icon-btn" data-edit="${p.id}" title="Edytuj ramkę" aria-label="Edytuj ramkę">${ICON_CROP}</button>
-            <button type="button" class="icon-btn icon-btn-danger" data-del="${p.id}" title="Usuń wycinek" aria-label="Usuń wycinek">${ICON_TRASH}</button>
+            <button type="button" class="icon-btn" data-rot="${p.id}" title="Rotate 90° clockwise" aria-label="Rotate 90 degrees">${ICON_ROTATE}</button>
+            <button type="button" class="icon-btn" data-edit="${p.id}" title="Edit crop" aria-label="Edit crop">${ICON_CROP}</button>
+            <button type="button" class="icon-btn icon-btn-danger" data-del="${p.id}" title="Delete crop" aria-label="Delete crop">${ICON_TRASH}</button>
           </div>
         </div>
       `;
@@ -240,8 +237,8 @@
     $("btn-scan-front").disabled = busy || !hasBatch;
     $("btn-scan-back").disabled = busy || !activeSheet;
     $("back-sheet-hint").textContent = activeSheet
-      ? `300 DPI · dla ${activeSheet.id}`
-      : "300 DPI · najpierw zeskanuj awers";
+      ? `300 DPI · for ${activeSheet.id}`
+      : "300 DPI · scan front first";
   }
 
   function renderStatus() {
@@ -259,10 +256,10 @@
       txt.textContent = st.scanner_message;
     } else {
       pill.className = "status-pill status-err";
-      txt.textContent = st.scanner_message || "Brak skanera";
+      txt.textContent = st.scanner_message || "No scanner";
     }
     if (st.stats) {
-      $("stats-total").textContent = `Razem ${st.stats.photos}`;
+      $("stats-total").textContent = `Total ${st.stats.photos}`;
     }
     updateActionButtons();
   }
@@ -365,18 +362,18 @@
   async function rotateAllOnSheet() {
     const sheet = getActiveSheet();
     if (!sheet) return;
-    showToast("Obracam wszystkie zdjęcia na arkuszu…", "busy");
+    showToast("Rotating all photos on sheet…", "busy");
     try {
       await api(`/api/sheets/${sheet.id}/rotate-all?delta=1`, { method: "POST" });
       await loadSheets(state.activeBatchId, sheet.id);
-      showToast(`Obrócono wszystkie zdjęcia na arkuszu ${sheet.id}`, "ok", 3000);
+      showToast(`Rotated all photos on ${sheet.id}`, "ok", 3000);
     } catch (err) {
       showToast(err.message, "err");
     }
   }
 
   async function deletePhoto(photoId) {
-    if (!confirm(`Usunąć wycinek ${photoId}?`)) return;
+    if (!confirm(`Delete crop ${photoId}?`)) return;
     await api(`/api/photos/${photoId}`, { method: "DELETE" });
     await loadBatches();
     await loadSheets(state.activeBatchId, state.activeSheetId);
@@ -385,7 +382,7 @@
   async function redetect(trimMargins) {
     const sheet = getActiveSheet();
     if (!sheet) return;
-    showToast("Ponowne wykrywanie kadrów…", "busy");
+    showToast("Re-detecting frames…", "busy");
     try {
       await api(`/api/sheets/${sheet.id}/redetect`, {
         method: "POST",
@@ -394,7 +391,7 @@
       });
       await loadBatches();
       await loadSheets(state.activeBatchId, sheet.id);
-      showToast(`Przeliczono kadry dla ${sheet.id}`, "ok", 3500);
+      showToast(`Re-detected crops for ${sheet.id}`, "ok", 3500);
     } catch (err) {
       showToast(err.message, "err");
     }
@@ -403,19 +400,19 @@
   async function deleteActiveSheet() {
     const sheet = getActiveSheet();
     if (!sheet) return;
-    if (!confirm(`Usunąć cały arkusz ${sheet.id} wraz ze wszystkimi wyciętymi zdjęciami?`)) return;
+    if (!confirm(`Delete entire sheet ${sheet.id} and all its cropped photos?`)) return;
     await api(`/api/sheets/${sheet.id}`, { method: "DELETE" });
     state.activeSheetId = "";
     await loadBatches();
-    showToast(`Usunięto arkusz ${sheet.id}`, "ok", 3500);
+    showToast(`Deleted sheet ${sheet.id}`, "ok", 3500);
   }
 
   async function importSheetFile(file) {
     if (!state.activeBatchId) {
-      showToast("Najpierw utwórz wsad.", "err");
+      showToast("Create a batch first.", "err");
       return;
     }
-    showToast(`Importuję i dzielę ${file.name}…`, "busy");
+    showToast(`Importing and splitting ${file.name}…`, "busy");
     try {
       const form = new FormData();
       form.append("file", file);
@@ -426,7 +423,7 @@
       playChime(true);
       await loadBatches();
       await loadSheets(state.activeBatchId, detail.id);
-      showToast(`Zaimportowano ${detail.id} — wykryto ${pluralPhotos(detail.photos.length)}`, "ok", 5000);
+      showToast(`Imported ${detail.id} — detected ${pluralPhotos(detail.photos.length)}`, "ok", 5000);
     } catch (err) {
       playChime(false);
       showToast(err.message, "err");
@@ -436,7 +433,7 @@
   // ---- Batch modal ----
   function openBatchModal(batch = null) {
     state.editingBatchId = batch ? batch.id : null;
-    $("modal-batch-title").textContent = batch ? `Edytuj wsad ${batch.id}` : "Nowy wsad";
+    $("modal-batch-title").textContent = batch ? `Edit batch ${batch.id}` : "New batch";
     $("f-batch-name").value = batch ? batch.name : "";
     $("f-batch-desc").value = batch ? batch.description : "";
     $("f-batch-era").value = batch ? batch.era_hint : "";
@@ -483,7 +480,7 @@
     }
   });
 
-  // ---- Lightbox (Lupka) ----
+  // ---- Lightbox (Loupe) ----
   function openLightbox(photoId) {
     state.lightboxPhotoId = photoId;
     state.lightboxSide = "front";
@@ -511,7 +508,7 @@
     const showingBack = state.lightboxSide === "back" && hasBack;
     const imgPath = showingBack ? p.back_crop_path : p.crop_path;
 
-    $("lb-id").textContent = `${p.id}.jpg${showingBack ? " · REWERS" : ""}`;
+    $("lb-id").textContent = `${p.id}.jpg${showingBack ? " · BACK" : ""}`;
     $("lb-dims").textContent = `${Math.round(p.width)}×${Math.round(p.height)} px · ${p.angle_deg.toFixed(1)}° · ${idx + 1}/${sheet.photos.length}`;
     $("lb-img").src = `/media/${imgPath}?v=${bust}`;
     $("lb-open-raw").href = `/media/${imgPath}?v=${bust}`;
@@ -519,7 +516,7 @@
     const toggleBtn = $("lb-toggle-side");
     if (hasBack) {
       toggleBtn.classList.remove("hidden");
-      toggleBtn.textContent = showingBack ? "Pokaż awers" : "Pokaż rewers";
+      toggleBtn.textContent = showingBack ? "Show front" : "Show back";
     } else {
       toggleBtn.classList.add("hidden");
     }
@@ -614,7 +611,7 @@
       ctx.fillRect(pts[0].x, pts[0].y - 20, 102, 20);
       ctx.fillStyle = sel ? "#16120c" : "#f3eee5";
       ctx.font = "600 11px 'JetBrains Mono', monospace";
-      ctx.fillText(b.id ? b.id.slice(-7) : "NOWY", pts[0].x + 6, pts[0].y - 6);
+      ctx.fillText(b.id ? b.id.slice(-7) : "NEW", pts[0].x + 6, pts[0].y - 6);
 
       if (sel) {
         const topMid = { x: (pts[0].x + pts[1].x) / 2, y: (pts[0].y + pts[1].y) / 2 };
@@ -672,7 +669,7 @@
       ? editor.boxes.findIndex((b) => b.id === focusPhotoId)
       : (editor.boxes.length ? 0 : -1);
 
-    $("editor-title").textContent = `Edycja ramek — ${sheet.id}`;
+    $("editor-title").textContent = `Edit crops — ${sheet.id}`;
     $("modal-editor").classList.remove("hidden");
 
     const img = new Image();
@@ -800,7 +797,7 @@
   $("btn-editor-save").addEventListener("click", async () => {
     const btn = $("btn-editor-save");
     btn.disabled = true;
-    btn.textContent = "Zapisuję…";
+    btn.textContent = "Saving…";
     try {
       for (const b of editor.boxes) {
         if (b.deleted && b.id) {
@@ -835,12 +832,12 @@
       $("modal-editor").classList.add("hidden");
       await loadBatches();
       await loadSheets(state.activeBatchId, editor.sheet.id);
-      showToast(`Zapisano ramki dla ${editor.sheet.id}`, "ok", 3500);
+      showToast(`Saved crops for ${editor.sheet.id}`, "ok", 3500);
     } catch (err) {
       showToast(err.message, "err");
     } finally {
       btn.disabled = false;
-      btn.textContent = "Zapisz ramki";
+      btn.textContent = "Save crops";
     }
   });
 
@@ -893,7 +890,7 @@
 
   function updateSoundBtn() {
     $("btn-sound").innerHTML = state.soundEnabled ? ICON_VOL_ON : ICON_VOL_OFF;
-    $("btn-sound").title = state.soundEnabled ? "Dźwięk po skanie: włączony" : "Dźwięk po skanie: wyciszony";
+    $("btn-sound").title = state.soundEnabled ? "Completion chime: on" : "Completion chime: muted";
   }
   updateSoundBtn();
   $("btn-sound").addEventListener("click", () => {

@@ -1,10 +1,10 @@
 <!doctype html>
-<html lang="pl">
+<html lang="en">
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
   <meta name="theme-color" content="#0f0e0c">
-  <title>Stykówka — Ciemnia Skanowania</title>
+  <title>Stykówka — Darkroom Scanning Station</title>
   <link rel="stylesheet" href="/static/style.css">
 </head>
 <body>
@@ -22,17 +22,17 @@
         <span class="brand-name">Stykówka</span>
       </div>
 
-      <div id="scanner-pill" class="status-pill status-idle" title="Status skanera SANE">
+      <div id="scanner-pill" class="status-pill status-idle" title="SANE scanner status">
         <span class="status-dot" aria-hidden="true"></span>
-        <span id="scanner-text">Sprawdzanie skanera…</span>
+        <span id="scanner-text">Checking scanner…</span>
       </div>
     </div>
 
     <div class="topbar-center">
       <div class="batch-picker">
-        <label class="sr-only" for="batch-select">Aktywny wsad</label>
+        <label class="sr-only" for="batch-select">Active batch</label>
         <select id="batch-select"></select>
-        <button id="btn-edit-batch" class="icon-btn" title="Edytuj opis i ustawienia wsadu" aria-label="Edytuj wsad">
+        <button id="btn-edit-batch" class="icon-btn" title="Edit batch context and settings" aria-label="Edit batch">
           <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round">
             <path d="M12 20h9"/><path d="M16.5 3.5a2.12 2.12 0 1 1 3 3L7 19l-4 1 1-4Z"/>
           </svg>
@@ -42,21 +42,21 @@
         <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round">
           <line x1="12" y1="5" x2="12" y2="19"/><line x1="5" y1="12" x2="19" y2="12"/>
         </svg>
-        <span>Nowy wsad</span>
+        <span>New batch</span>
       </button>
     </div>
 
     <div class="topbar-right">
       <div class="counters">
-        <span id="stats-batch" class="counter-chip">0 zdjęć</span>
-        <span id="stats-total" class="counter-chip counter-muted">Razem 0</span>
+        <span id="stats-batch" class="counter-chip">0 photos</span>
+        <span id="stats-total" class="counter-chip counter-muted">Total 0</span>
       </div>
-      <button id="btn-sound" class="icon-btn" title="Sygnał dźwiękowy po skanie" aria-label="Przełącz dźwięk"></button>
+      <button id="btn-sound" class="icon-btn" title="Completion chime" aria-label="Toggle sound"></button>
     </div>
   </header>
 
   <main class="shell">
-    <section class="command-deck" aria-label="Sterowanie skanerem">
+    <section class="command-deck" aria-label="Scanner controls">
       <div class="deck-triggers">
         <button id="btn-scan-front" class="trigger trigger-primary">
           <span class="trigger-icon" aria-hidden="true">
@@ -65,10 +65,10 @@
             </svg>
           </span>
           <span class="trigger-body">
-            <span class="trigger-title">Skanuj awers</span>
+            <span class="trigger-title">Scan front</span>
             <span id="front-dpi-hint" class="trigger-meta">600 DPI · JPG 4:4:4</span>
           </span>
-          <kbd class="kbd kbd-on-primary">Spacja</kbd>
+          <kbd class="kbd kbd-on-primary">Space</kbd>
         </button>
 
         <button id="btn-scan-back" class="trigger trigger-secondary" disabled>
@@ -78,8 +78,8 @@
             </svg>
           </span>
           <span class="trigger-body">
-            <span class="trigger-title">Skanuj rewers</span>
-            <span id="back-sheet-hint" class="trigger-meta">300 DPI · sparuj z arkuszem</span>
+            <span class="trigger-title">Scan backs</span>
+            <span id="back-sheet-hint" class="trigger-meta">300 DPI · pair with sheet</span>
           </span>
           <kbd class="kbd">R</kbd>
         </button>
@@ -87,8 +87,8 @@
 
       <div class="deck-controls">
         <div class="control-block">
-          <span class="control-label">Rozdzielczość</span>
-          <div id="dpi-segmented" class="segmented" role="radiogroup" aria-label="Rozdzielczość skanu">
+          <span class="control-label">Resolution</span>
+          <div id="dpi-segmented" class="segmented" role="radiogroup" aria-label="Scan resolution">
             <button type="button" class="seg-btn" data-dpi="300">300</button>
             <button type="button" class="seg-btn active" data-dpi="600">600</button>
             <button type="button" class="seg-btn" data-dpi="1200">1200</button>
@@ -96,11 +96,11 @@
         </div>
 
         <label class="control-block">
-          <span class="control-label">Odwracanie rewersu</span>
+          <span class="control-label">Back flip mode</span>
           <select id="flip-select" class="compact-select">
-            <option value="in_place" selected>W miejscu (każde osobno)</option>
-            <option value="horizontal">Jak kartka książki (L ↔ P)</option>
-            <option value="vertical">Góra ↔ Dół</option>
+            <option value="in_place" selected>In place (flip each print)</option>
+            <option value="horizontal">Book flip (L ↔ R)</option>
+            <option value="vertical">Top ↔ Bottom</option>
           </select>
         </label>
 
@@ -108,7 +108,7 @@
           <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round">
             <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="17 8 12 3 7 8"/><line x1="12" y1="3" x2="12" y2="15"/>
           </svg>
-          <span>Importuj arkusz</span>
+          <span>Import sheet</span>
           <input id="import-input" type="file" accept="image/*" hidden>
         </label>
       </div>
@@ -117,33 +117,33 @@
     <div id="status-banner" class="toast hidden" role="status" aria-live="polite"></div>
 
     <div id="dropzone" class="workspace">
-      <section class="light-table" aria-label="Stół podświetlany">
+      <section class="light-table" aria-label="Light table">
         <div class="table-header">
           <div class="table-title-group">
-            <h1 id="sheet-title" class="sheet-heading">Gotowy do skanowania</h1>
-            <p id="sheet-meta" class="sheet-sub">Połóż 3–4 zdjęcia na szybie z czarnym brystolem pod pokrywą i naciśnij Spację — albo upuść plik arkusza na stół.</p>
+            <h1 id="sheet-title" class="sheet-heading">Light table ready</h1>
+            <p id="sheet-meta" class="sheet-sub">Place 3–4 prints on the bed with the black bristol backdrop and press Space — or drop a sheet image onto the table.</p>
           </div>
 
           <div id="sheet-actions" class="table-actions hidden">
-            <button id="btn-rotate-all" class="btn btn-surface" title="Obróć wszystkie zdjęcia na tym arkuszu o 90° w prawo">
+            <button id="btn-rotate-all" class="btn btn-surface" title="Rotate all photos on this sheet 90° clockwise">
               <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round">
                 <path d="M21 12a9 9 0 1 1-9-9c2.52 0 4.93 1 6.74 2.74L21 8"/><path d="M21 3v5h-5"/>
               </svg>
-              <span>Obróć wszystkie 90°</span>
+              <span>Rotate all 90°</span>
             </button>
-            <button id="btn-edit-crops" class="btn btn-surface" title="Ręczna korekta ramek na podglądzie szyby (E)">
+            <button id="btn-edit-crops" class="btn btn-surface" title="Manually adjust crop boxes on the bed preview (E)">
               <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round">
                 <path d="M6 2v14a2 2 0 0 0 2 2h14"/><path d="M18 22V8a2 2 0 0 0-2-2H2"/>
               </svg>
-              <span>Edytuj ramki</span>
+              <span>Edit crops</span>
             </button>
-            <button id="btn-redetect-keep" class="btn btn-ghost" title="Wykryj ponownie, zachowując białe ramki vintage">
-              <span>Z ramką vintage</span>
+            <button id="btn-redetect-keep" class="btn btn-ghost" title="Re-detect while preserving vintage white borders">
+              <span>Keep borders</span>
             </button>
-            <button id="btn-redetect-trim" class="btn btn-ghost" title="Wykryj ponownie i przytnij białe marginesy">
-              <span>Przytnij brzegi</span>
+            <button id="btn-redetect-trim" class="btn btn-ghost" title="Re-detect and trim thin white margins">
+              <span>Trim edges</span>
             </button>
-            <button id="btn-delete-sheet" class="icon-btn icon-btn-danger" title="Usuń cały arkusz" aria-label="Usuń cały arkusz">
+            <button id="btn-delete-sheet" class="icon-btn icon-btn-danger" title="Delete entire sheet" aria-label="Delete sheet">
               <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round">
                 <path d="M3 6h18"/><path d="M19 6v14c0 1-1 2-2 2H7c-1 0-2-1-2-2V6"/><path d="M8 6V4c0-1 1-2 2-2h4c1 0 2 1 2 2v2"/>
               </svg>
@@ -154,21 +154,21 @@
         <div id="photos-grid" class="contact-grid"></div>
       </section>
 
-      <aside class="roll-rail" aria-label="Arkusze w wsadzie">
+      <aside class="roll-rail" aria-label="Sheets in batch">
         <div class="rail-header">
-          <h2 class="rail-heading">Taśma arkuszy</h2>
+          <h2 class="rail-heading">Contact roll</h2>
           <span id="batch-path-hint" class="rail-slug"></span>
         </div>
         <div id="sheets-list" class="roll-list"></div>
       </aside>
     </div>
 
-    <footer class="shortcut-bar" aria-label="Skróty klawiszowe">
-      <span><kbd class="kbd">Spacja</kbd> skanuj awers</span>
-      <span><kbd class="kbd">R</kbd> skanuj rewers</span>
-      <span><kbd class="kbd">E</kbd> edytuj ramki</span>
-      <span><kbd class="kbd">←</kbd> <kbd class="kbd">→</kbd> przełącz arkusz / kadr</span>
-      <span><kbd class="kbd">Esc</kbd> zamknij okno</span>
+    <footer class="shortcut-bar" aria-label="Keyboard shortcuts">
+      <span><kbd class="kbd">Space</kbd> scan front</span>
+      <span><kbd class="kbd">R</kbd> scan backs</span>
+      <span><kbd class="kbd">E</kbd> edit crops</span>
+      <span><kbd class="kbd">←</kbd> <kbd class="kbd">→</kbd> switch sheet / frame</span>
+      <span><kbd class="kbd">Esc</kbd> close dialog</span>
     </footer>
   </main>
 
@@ -176,8 +176,8 @@
   <div id="modal-batch" class="modal hidden" role="dialog" aria-modal="true" aria-labelledby="modal-batch-title">
     <div class="modal-panel">
       <div class="modal-head">
-        <h2 id="modal-batch-title">Nowy wsad</h2>
-        <button type="button" id="btn-cancel-batch-x" class="icon-btn" aria-label="Zamknij">
+        <h2 id="modal-batch-title">New batch</h2>
+        <button type="button" id="btn-cancel-batch-x" class="icon-btn" aria-label="Close">
           <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round">
             <line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/>
           </svg>
@@ -185,40 +185,40 @@
       </div>
       <form id="form-batch" class="form-stack">
         <label class="field">
-          <span>Nazwa wsadu (album, pudełko lub koperta)</span>
-          <input id="f-batch-name" type="text" required placeholder="np. Album Kraków 1994">
+          <span>Batch name (album, box, or envelope)</span>
+          <input id="f-batch-name" type="text" required placeholder="e.g. Summer Trip 1994">
         </label>
         <label class="field">
-          <span>Kontekst i notatki dla AI</span>
-          <textarea id="f-batch-desc" rows="3" placeholder="np. Pudełko od mamy — głównie Kraków, Zakopane i rodzinne święta"></textarea>
+          <span>Context &amp; notes for AI</span>
+          <textarea id="f-batch-desc" rows="3" placeholder="e.g. Shoebox from parents — family holidays and mountain trips"></textarea>
         </label>
         <div class="field-row">
           <label class="field">
-            <span>Przybliżone lata</span>
-            <input id="f-batch-era" type="text" placeholder="np. 1992–1996">
+            <span>Approximate years</span>
+            <input id="f-batch-era" type="text" placeholder="e.g. 1992–1996">
           </label>
           <label class="field">
-            <span>Główne miejsca</span>
-            <input id="f-batch-loc" type="text" placeholder="np. Kraków, Tatry">
+            <span>Main locations</span>
+            <input id="f-batch-loc" type="text" placeholder="e.g. Rome, Alps">
           </label>
         </div>
         <div class="field-row">
           <label class="field">
-            <span>Domyślna rozdzielczość</span>
+            <span>Default resolution</span>
             <select id="f-batch-dpi">
-              <option value="600">600 DPI (standard odbitek)</option>
-              <option value="1200">1200 DPI (małe odbitki)</option>
-              <option value="300">300 DPI (podglądowy)</option>
+              <option value="600">600 DPI (standard prints)</option>
+              <option value="1200">1200 DPI (small prints)</option>
+              <option value="300">300 DPI (quick preview)</option>
             </select>
           </label>
           <label class="field-check">
             <input id="f-batch-trim" type="checkbox" checked>
-            <span>Przycinaj cienkie białe marginesy</span>
+            <span>Trim thin white margins</span>
           </label>
         </div>
         <div class="modal-foot">
-          <button type="button" id="btn-cancel-batch" class="btn btn-ghost">Anuluj</button>
-          <button type="submit" class="btn btn-accent">Zapisz wsad</button>
+          <button type="button" id="btn-cancel-batch" class="btn btn-ghost">Cancel</button>
+          <button type="submit" class="btn btn-accent">Save batch</button>
         </div>
       </form>
     </div>
@@ -229,19 +229,19 @@
     <div class="modal-panel modal-wide">
       <div class="modal-head">
         <div>
-          <h2 id="editor-title">Edycja ramek</h2>
-          <p class="modal-sub">Przeciągnij środek, aby przesunąć · rogi, aby zmienić rozmiar · bursztynowe kółko, aby obrócić</p>
+          <h2 id="editor-title">Edit crops</h2>
+          <p class="modal-sub">Drag center to move · corners to resize · amber handle to rotate</p>
         </div>
         <div class="modal-head-actions">
           <button id="btn-editor-add" class="btn btn-surface">
             <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round">
               <line x1="12" y1="5" x2="12" y2="19"/><line x1="5" y1="12" x2="19" y2="12"/>
             </svg>
-            <span>Dodaj ramkę</span>
+            <span>Add crop</span>
           </button>
-          <button id="btn-editor-delete" class="btn btn-danger-subtle">Usuń zaznaczoną</button>
-          <button id="btn-editor-close" class="btn btn-ghost">Anuluj</button>
-          <button id="btn-editor-save" class="btn btn-accent">Zapisz ramki</button>
+          <button id="btn-editor-delete" class="btn btn-danger-subtle">Delete selected</button>
+          <button id="btn-editor-close" class="btn btn-ghost">Cancel</button>
+          <button id="btn-editor-save" class="btn btn-accent">Save crops</button>
         </div>
       </div>
       <div class="editor-stage">
@@ -250,8 +250,8 @@
     </div>
   </div>
 
-  <!-- Full-screen Lightbox (Lupka) -->
-  <div id="modal-lightbox" class="modal modal-lightbox hidden" role="dialog" aria-modal="true" aria-label="Podgląd zdjęcia">
+  <!-- Full-screen Lightbox (Loupe) -->
+  <div id="modal-lightbox" class="modal modal-lightbox hidden" role="dialog" aria-modal="true" aria-label="Photo loupe">
     <div class="lightbox-frame">
       <div class="lightbox-bar">
         <div class="lightbox-info">
@@ -259,16 +259,16 @@
           <span id="lb-dims" class="lightbox-meta"></span>
         </div>
         <div class="lightbox-actions">
-          <button id="lb-toggle-side" class="btn btn-surface hidden">Pokaż rewers</button>
+          <button id="lb-toggle-side" class="btn btn-surface hidden">Show back</button>
           <button id="lb-rotate" class="btn btn-surface">
             <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round">
               <path d="M21 12a9 9 0 1 1-9-9c2.52 0 4.93 1 6.74 2.74L21 8"/><path d="M21 3v5h-5"/>
             </svg>
-            <span>Obróć 90°</span>
+            <span>Rotate 90°</span>
           </button>
-          <button id="lb-edit" class="btn btn-surface">Edytuj ramkę</button>
-          <a id="lb-open-raw" class="btn btn-ghost" target="_blank" rel="noopener">Pełny plik</a>
-          <button id="lb-close" class="icon-btn" aria-label="Zamknij podgląd">
+          <button id="lb-edit" class="btn btn-surface">Edit crop</button>
+          <a id="lb-open-raw" class="btn btn-ghost" target="_blank" rel="noopener">Full file</a>
+          <button id="lb-close" class="icon-btn" aria-label="Close loupe">
             <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round">
               <line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/>
             </svg>
@@ -276,11 +276,11 @@
         </div>
       </div>
       <div class="lightbox-stage">
-        <button id="lb-prev" class="lb-nav lb-prev" aria-label="Poprzednie zdjęcie">
+        <button id="lb-prev" class="lb-nav lb-prev" aria-label="Previous photo">
           <svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><polyline points="15 18 9 12 15 6"/></svg>
         </button>
         <img id="lb-img" src="" alt="">
-        <button id="lb-next" class="lb-nav lb-next" aria-label="Następne zdjęcie">
+        <button id="lb-next" class="lb-nav lb-next" aria-label="Next photo">
           <svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><polyline points="9 18 15 12 9 6"/></svg>
         </button>
       </div>

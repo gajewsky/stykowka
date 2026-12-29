@@ -103,7 +103,7 @@ class SaneScanner:
         if not resolved_device:
             devices = self.list_devices()
             if not devices:
-                raise ScannerError("Nie wykryto żadnego skanera SANE")
+                raise ScannerError("No SANE scanner detected")
             resolved_device = devices[0].name
 
         destination.parent.mkdir(parents=True, exist_ok=True)
@@ -125,10 +125,10 @@ class SaneScanner:
         except FileNotFoundError as exc:
             raise ScannerError("scanimage is not installed") from exc
         except subprocess.TimeoutExpired as exc:
-            raise ScannerError("Skanowanie przekroczyło limit czasu") from exc
+            raise ScannerError("Scan timed out") from exc
         if completed.returncode != 0:
             detail = (completed.stderr or completed.stdout or "scanimage failed").strip()
             raise ScannerError(detail)
         if not destination.is_file() or destination.stat().st_size == 0:
-            raise ScannerError("scanimage zakończył się bez zapisania pliku")
+            raise ScannerError("scanimage exited without writing an image")
         return resolved_device

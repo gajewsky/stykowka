@@ -76,7 +76,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     db = FactoryDB(cfg.db_path)
     engine = FactoryEngine(cfg, db)
 
-    app = FastAPI(title="Stykówka — Fabryka Skanowania Zdjęć", version="0.2.0")
+    app = FastAPI(title="Stykówka — Contact Sheet Scanning Station", version="0.2.0")
     app.state.engine = engine
 
     @app.get("/api/status")
@@ -97,13 +97,13 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     def update_batch(batch_id: str, body: BatchUpdateIn) -> dict[str, Any]:
         updated = engine.update_batch(batch_id, **body.model_dump(exclude_unset=True))
         if updated is None:
-            raise HTTPException(status_code=404, detail="Nie znaleziono wsadu")
+            raise HTTPException(status_code=404, detail="Batch not found")
         return updated
 
     @app.get("/api/batches/{batch_id}/sheets")
     def list_batch_sheets(batch_id: str) -> list[dict[str, Any]]:
         if db.get_batch(batch_id) is None:
-            raise HTTPException(status_code=404, detail="Nie znaleziono wsadu")
+            raise HTTPException(status_code=404, detail="Batch not found")
         sheets = db.list_sheets(batch_id)
         for s in sheets:
             s["photos"] = db.list_photos_for_sheet(s["id"])
@@ -138,7 +138,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         dpi: int | None = Form(default=None),
     ) -> dict[str, Any]:
         if db.get_batch(batch_id) is None:
-            raise HTTPException(status_code=404, detail="Nie znaleziono wsadu")
+            raise HTTPException(status_code=404, detail="Batch not found")
         suffix = Path(file.filename or "sheet.jpg").suffix or ".jpg"
         with tempfile.TemporaryDirectory(prefix="photo_import_") as tmpdir:
             tmp_path = Path(tmpdir) / f"upload{suffix}"
@@ -198,7 +198,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         target = (cfg.data_dir / rel_path).resolve()
         root = cfg.data_dir.resolve()
         if not target.is_relative_to(root) or not target.is_file():
-            raise HTTPException(status_code=404, detail="Plik nie istnieje")
+            raise HTTPException(status_code=404, detail="File not found")
         return FileResponse(target, headers={"Cache-Control": "no-cache"})
 
     # ---- Static Web UI ----
