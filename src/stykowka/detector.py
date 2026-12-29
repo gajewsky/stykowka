@@ -141,6 +141,8 @@ class OpenCvPhotoDetector:
         gray = cv2.cvtColor(small, cv2.COLOR_RGB2GRAY)
         foreground, lid_level = self._foreground_mask(small, gray)
         regions = self._recover_faded_regions(gray, self._regions(foreground))
+        bg_mask = 255 - foreground
+        regions = [_trim_backdrop_edges(bg_mask, region) for region in regions]
         found = [
             DetectedRegion(
                 center_x=region.center_x * scale_x,
@@ -389,6 +391,58 @@ class OpenCvPhotoDetector:
                 )
             )
         return found
+
+
+def _trim_backdrop_edges(
+    bg_mask: np.ndarray,
+    region: DetectedRegion,
+    *,
+    min_bg_fill: float = 0.92,
+    max_fraction: float = 0.15,
+) -> DetectedRegion:
+    """Trim pure backdrop strips left along recovered Canny edges (e.g. faint bristol creases)."""
+    patch = crop_rotated_rect(
+        bg_mask,
+        region.center_x,
+        region.center_y,
+        region.width,
+        region.height,
+        region.angle_deg,
+    )
+    ph, pw = patch.shape[:2]
+    if min(ph, pw) < 20:
+        return region
+
+    def edge_trim(lines: np.ndarray) -> float:
+        limit = int(round(lines.shape[0] * max_fraction))
+        fill = (lines[:limit] > 127).mean(axis=1)
+        depth = 0
+        for i in range(limit):
+            if fill[i] >= min_bg_fill:
+                depth = i + 1
+            else:
+                break
+        return float(depth)
+
+    top = edge_trim(patch)
+    bottom = edge_trim(patch[::-1])
+    left = edge_trim(patch.T)
+    right = edge_trim(patch.T[::-1])
+    new_w = region.width - left - right
+    new_h = region.height - top - bottom
+    if new_w < region.width * 0.5 or new_h < region.height * 0.5:
+        return region
+    shift_x = (left - right) / 2.0
+    shift_y = (top - bottom) / 2.0
+    radians = np.deg2rad(region.angle_deg)
+    cos, sin = float(np.cos(radians)), float(np.sin(radians))
+    return DetectedRegion(
+        center_x=region.center_x + shift_x * cos - shift_y * sin,
+        center_y=region.center_y + shift_x * sin + shift_y * cos,
+        width=new_w,
+        height=new_h,
+        angle_deg=region.angle_deg,
+    )
 
 
 def pair_back_regions(
