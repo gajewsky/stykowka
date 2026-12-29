@@ -1,0 +1,17 @@
+services:
+  stykowka:
+    build: .
+    container_name: stykowka
+    restart: unless-stopped
+    privileged: true
+    ports:
+      - "127.0.0.1:${STYKOWKA_PORT:-8080}:8080"
+    environment:
+      STYKOWKA_DATA_DIR: /data
+      STYKOWKA_FRONT_DPI: ${STYKOWKA_FRONT_DPI:-600}
+      STYKOWKA_BACK_DPI: ${STYKOWKA_BACK_DPI:-300}
+      STYKOWKA_CROP_JPEG_QUALITY: ${STYKOWKA_CROP_JPEG_QUALITY:-98}
+    volumes:
+      - "${STYKOWKA_DATA_DIR:-./data}:/data"
+      - "/dev/bus/usb:/dev/bus/usb"
+      - "/run/udev:/run/udev:ro"

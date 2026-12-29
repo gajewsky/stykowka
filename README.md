@@ -1,22 +1,30 @@
-# Stykówka — Ciemnia Skanowania Zdjęć
+# Stykówka — Darkroom Photo Scanning Station
 
-Lekka, ultraszybka taśma produkcyjna do masowego skanowania starych zdjęć rodzinnych na płaskim skanerze SANE (**Epson Perfection V39II** + czarny brystol pod pokrywą):
+High-throughput flatbed scanning station for digitizing thousands of analog family prints (color and B&W) with a SANE scanner (tested with **Epson Perfection V39II** + black matte bristol backdrop):
 
-- **Rytm taśmy:** `Spacja` = skan awersu (`600 DPI`), `R` = skan rewersu (`300 DPI`) + automatyczne parowanie z awersem + sygnał dźwiękowy *ding*.
-- **Działa w sieci LAN:** sterujesz z laptopa (`http://localhost:8080`) albo z telefonu/tabletu położonego przy albumie.
-- **Maksymalna jakość JPG:** przechwytywanie bezstratne przez `scanimage --format=tiff`, bezpośrednie wycinanie i prostowanie Lanczos4 prosto z bufora RGB i zapis jako **JPG 4:4:4 (`subsampling=0`, jakość 98%)** bez podwójnej kompresji.
-- **Stół podświetlany (Analog Lightbox):** szybki podgląd wyciętych kadrów, pełnoekranowa lupka, obrót 90° pojedynczo lub dla całego arkusza jednym kliknięciem oraz interaktywny edytor ramek na Canvasie.
-- **Gotowe pod AI:** niezmienne ID (`B001_S001_P01.jpg`), kontekst wsadów w `batch.yaml`, sparowane rewersy `*_back.jpg` i baza SQLite `data/factory.db`.
+- **Production-line rhythm:** `Space` scans fronts (`600 DPI`), `R` scans backs (`300 DPI`) with automatic front/back pairing, plus an optional WebAudio completion chime.
+- **Analog Lightbox Web UI:** runs over LAN (laptop, tablet, or phone next to the scanner) with instant straightened thumbnails, 1-click batch 90° rotation, full-screen loupe, and an interactive rotated-box crop editor.
+- **Zero double-JPEG loss:** captures uncompressed TIFF via `scanimage`, crops and deskews with Lanczos4 directly from the in-memory RGB buffer, and exports full-chroma **JPG 4:4:4 (`subsampling=0`, quality 98%)**.
+- **AI-ready archive layout:** immutable photo IDs (`B001_S001_P01.jpg`), batch metadata (`batch.yaml` with description, era, locations, and people list), paired backs (`*_back.jpg`), and SQLite (`factory.db`).
 
-## Uruchomienie
+## Quick Start (Docker)
 
 ```bash
-cd ~/Projects/stykowka
+cp .env.example .env
+mkdir -p data
+docker compose up -d --build
+```
+
+The Docker image bundles `sane-utils` and the official Epson Scan 2 SANE backend + non-free plugin/firmware (`INSTALL_EPSONSCAN2=1` by default). USB hot-plugging is supported via `/dev/bus/usb` and `/run/udev`.
+
+## Local Development
+
+```bash
 uv venv --python 3.12 .venv
 uv pip install --python .venv/bin/python -e .
 .venv/bin/stykowka
 ```
 
-## Licencja i uznanie autorstwa
+## License & Attribution
 
-MIT License. Moduły detekcji prostokątów (`detector.py`) i interfejsu SANE (`scanner.py`) zostały zaadaptowane z projektu [`zhitko/immich-scanner`](https://github.com/zhitko/immich-scanner) (Copyright (c) 2026 Vladimir, MIT License).
+MIT License. The multi-photo flatbed detector (`detector.py`) and SANE driver wrapper (`scanner.py`) are adapted from [`zhitko/immich-scanner`](https://github.com/zhitko/immich-scanner) (Copyright (c) 2026 Vladimir, MIT License).
