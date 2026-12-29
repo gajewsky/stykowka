@@ -36,7 +36,7 @@ class DetectorConfig:
     bezel_fraction: float = 0.004
     min_tolerance: int = 12
     max_tolerance: int = 36
-    min_fill_ratio: float = 0.45
+    min_fill_ratio: float = 0.28
     edge_inset_px: float = 1.0
     recovery_min_fill_ratio: float = 0.9
     recovery_min_area_gain: float = 1.12
