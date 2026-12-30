@@ -18,6 +18,9 @@ from PIL import Image
 from stykowka.printmeta import inject_jpeg_metadata
 
 
+DEFAULT_AI_MODEL = "unknown"
+
+
 def _deg_to_dms_rationals(decimal_deg: float) -> tuple[float, float, float]:
     val = abs(float(decimal_deg))
     deg = int(val)
@@ -66,7 +69,7 @@ def build_enriched_exif(
     comment_payload = {
         **base_meta,
         "date_precision": ai_entry.get("date_precision", "estimated"),
-        "ai_model": ai_entry.get("ai_model", "unknown"),
+        "ai_model": ai_entry.get("ai_model", DEFAULT_AI_MODEL),
     }
     comment_json = json.dumps(comment_payload, ensure_ascii=True, separators=(",", ":"))
     exif_ifd[0x9286] = b"ASCII\x00\x00\x00" + comment_json.encode("ascii")
@@ -87,7 +90,7 @@ def build_enriched_xmp(
         ("stykowka:SheetId", str(base_meta.get("sheet_id", ""))),
         ("stykowka:Side", str(base_meta.get("side", "front"))),
         ("stykowka:DatePrecision", str(ai_entry.get("date_precision", "estimated"))),
-        ("stykowka:AiModel", str(ai_entry.get("ai_model", "unknown"))),
+        ("stykowka:AiModel", str(ai_entry.get("ai_model", DEFAULT_AI_MODEL))),
     ]
     if base_meta.get("print_mm"):
         attrs.append(("stykowka:PrintWidthMM", f"{base_meta['print_mm'][0]:.1f}"))
