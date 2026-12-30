@@ -20,6 +20,18 @@ from stykowka.printmeta import inject_jpeg_metadata
 
 DEFAULT_AI_MODEL = "unknown"
 
+# Controlled flat tag vocabulary (2-4 tags per photo; years, cities, and fine details live in date/GPS/description).
+CONTROLLED_TAGS: frozenset[str] = frozenset({
+    # Okazja / typ
+    "wakacje", "wycieczka", "podróż", "rodzina", "dom",
+    "święta", "urodziny", "ślub", "komunia", "szkoła", "impreza",
+    # Scena / klimat
+    "plaża", "morze", "góry", "miasto", "zabytki",
+    "przyroda", "portret", "grupa", "noc", "czarno-białe",
+    # Status archiwalny
+    "data-przyblizona", "do-identyfikacji", "ma-rewers",
+})
+
 
 def _deg_to_dms_rationals(decimal_deg: float) -> tuple[float, float, float]:
     val = abs(float(decimal_deg))
