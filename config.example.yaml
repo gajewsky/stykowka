@@ -1,0 +1,53 @@
+# Copy to ~/.config/stykowka/config.yaml and customize for your setup.
+# Keep API secrets in a separate chmod 600 env file (referenced via api_env_file).
+
+scanner:
+  url: http://localhost:8080
+  batches_dir: ./data/batches
+  front_dpi: 600
+  back_dpi: 300
+  crop_jpeg_quality: 98
+  edge_trim_default: false
+
+immich:
+  url: https://immich.example.com
+  api_env_file: ~/.config/stykowka/immich.env
+  storage_template: "{{album}}/{{filename}}"
+
+ai:
+  model: ""
+  fallback_model: ""
+  language: en
+  tags_mode: flat
+  max_tags_per_photo: 4
+  controlled_tags:
+    occasion:
+      - vacation
+      - trip
+      - travel
+      - family
+      - home
+      - holidays
+      - birthday
+      - wedding
+      - school
+      - party
+    scene:
+      - beach
+      - sea
+      - mountains
+      - city
+      - landmarks
+      - nature
+      - portrait
+      - group
+      - night
+      - black-and-white
+    status:
+      - date-estimated
+      - needs-id
+      - has-back
+
+family:
+  parents: []
+  chronological_anchors: {}

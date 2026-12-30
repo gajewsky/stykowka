@@ -14,8 +14,47 @@ from typing import Any
 from xml.sax.saxutils import escape, quoteattr
 
 from PIL import Image
+import yaml
 
 from stykowka.printmeta import inject_jpeg_metadata
+
+DEFAULT_CONFIG_PATH = Path.home() / ".config" / "stykowka" / "config.yaml"
+
+
+def load_user_config(config_path: Path | None = None) -> dict[str, Any]:
+    """Load optional YAML config from --config, STYKOWKA_CONFIG, or ~/.config/stykowka/config.yaml."""
+    env_path = os.environ.get("STYKOWKA_CONFIG")
+    path = config_path or (Path(env_path).expanduser() if env_path else DEFAULT_CONFIG_PATH)
+    if not path.exists():
+        return {}
+    loaded = yaml.safe_load(path.read_text(encoding="utf-8"))
+    return loaded if isinstance(loaded, dict) else {}
+
+
+def _load_env_file(env_path: Path) -> dict[str, str]:
+    values: dict[str, str] = {}
+    if not env_path.exists():
+        return values
+    for line in env_path.read_text(encoding="utf-8").splitlines():
+        line = line.strip()
+        if not line or line.startswith("#") or "=" not in line:
+            continue
+        k, v = line.split("=", 1)
+        values[k.strip()] = v.strip().strip('"').strip("'")
+    return values
+
+
+def _flatten_controlled_tags(cfg: dict[str, Any]) -> set[str]:
+    raw = (cfg.get("ai") or {}).get("controlled_tags")
+    if isinstance(raw, list):
+        return {str(t).strip() for t in raw if str(t).strip()}
+    if isinstance(raw, dict):
+        out: set[str] = set()
+        for group in raw.values():
+            if isinstance(group, list):
+                out.update(str(t).strip() for t in group if str(t).strip())
+        return out
+    return set()
 
 
 def _deg_to_dms_rationals(decimal_deg: float) -> tuple[float, float, float]:
@@ -156,7 +195,12 @@ def _extract_existing_meta(jpg_path: Path) -> tuple[int, dict[str, Any]]:
     return dpi, {"photo_id": jpg_path.stem}
 
 
-def enrich_batch_to_ready(batch_dir: Path, ai_metadata_path: Path) -> list[tuple[Path, dict[str, Any]]]:
+def enrich_batch_to_ready(
+    batch_dir: Path,
+    ai_metadata_path: Path,
+    *,
+    default_ai_model: str = "",
+) -> list[tuple[Path, dict[str, Any]]]:
     """Copy 02_photos/*.jpg to 03_ready/ and losslessly inject AI EXIF+XMP."""
     data = json.loads(ai_metadata_path.read_text(encoding="utf-8"))
     entries_by_id = {e["photo_id"]: e for e in data["photos"]}
@@ -171,6 +215,8 @@ def enrich_batch_to_ready(batch_dir: Path, ai_metadata_path: Path) -> list[tuple
         entry = entries_by_id.get(src.stem)
         if not entry:
             continue
+        if default_ai_model and not entry.get("ai_model"):
+            entry = {**entry, "ai_model": default_ai_model}
         dst = ready_dir / src.name
         shutil.copy2(src, dst)
         dpi, base_meta = _extract_existing_meta(src)
@@ -309,27 +355,51 @@ class ImmichClient:
 
 def main() -> None:
     parser = argparse.ArgumentParser(description="Enrich batch JPGs losslessly and upload to Immich.")
+    parser.add_argument("--config", type=Path, default=None, help="Path to config.yaml (default: ~/.config/stykowka/config.yaml)")
     parser.add_argument("--batch-dir", type=Path, required=True)
     parser.add_argument("--ai-json", type=Path, required=True)
-    parser.add_argument("--immich-url", default=os.environ.get("IMMICH_URL", ""))
-    parser.add_argument("--immich-key", default=os.environ.get("IMMICH_API_KEY", ""))
+    parser.add_argument("--immich-url", default="")
+    parser.add_argument("--immich-key", default="")
     parser.add_argument("--set-template", action="store_true")
     parser.add_argument("--skip-upload", action="store_true")
     args = parser.parse_args()
 
+    cfg = load_user_config(args.config)
+    immich_cfg = cfg.get("immich") or {}
+    ai_cfg = cfg.get("ai") or {}
+    env_vals: dict[str, str] = {}
+    if immich_cfg.get("api_env_file"):
+        env_vals = _load_env_file(Path(str(immich_cfg["api_env_file"])).expanduser())
+
+    immich_url = args.immich_url or os.environ.get("IMMICH_URL") or env_vals.get("IMMICH_URL") or str(immich_cfg.get("url") or "")
+    immich_key = args.immich_key or os.environ.get("IMMICH_API_KEY") or env_vals.get("IMMICH_API_KEY") or ""
+    storage_template = str(immich_cfg.get("storage_template") or "{{album}}/{{filename}}")
+    default_ai_model = str(ai_cfg.get("model") or "")
+    allowed_tags = _flatten_controlled_tags(cfg)
+
     meta_doc = json.loads(args.ai_json.read_text(encoding="utf-8"))
-    enriched = enrich_batch_to_ready(args.batch_dir, args.ai_json)
+    enriched = enrich_batch_to_ready(args.batch_dir, args.ai_json, default_ai_model=default_ai_model)
     print(f"Enriched {len(enriched)} photos into {args.batch_dir / '03_ready'}")
+
+    if allowed_tags:
+        unknown = sorted({
+            str(t).strip()
+            for _, entry in enriched
+            for t in (entry.get("tags") or [])
+            if str(t).strip() and str(t).strip() not in allowed_tags
+        })
+        if unknown:
+            print(f"Note: tags outside config controlled_tags: {', '.join(unknown)}")
 
     if args.skip_upload:
         return
-    if not args.immich_url or not args.immich_key:
-        raise SystemExit("IMMICH_URL and IMMICH_API_KEY are required for upload")
+    if not immich_url or not immich_key:
+        raise SystemExit("IMMICH_URL and IMMICH_API_KEY are required for upload (via args, env, or config api_env_file)")
 
-    client = ImmichClient(args.immich_url, args.immich_key)
+    client = ImmichClient(immich_url, immich_key)
     if args.set_template:
-        client.set_storage_template("{{album}}/{{filename}}")
-        print("Enabled Immich storage template: {{album}}/{{filename}}")
+        client.set_storage_template(storage_template)
+        print(f"Enabled Immich storage template: {storage_template}")
 
     album_name = meta_doc["album_name"]
     album_desc = meta_doc.get("album_description", "")
