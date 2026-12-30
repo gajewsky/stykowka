@@ -1,5 +1,5 @@
 <p align="center">
-  <img src="docs/logo.svg" alt="Stykówka logo" width="120" height="120" />
+  <img src="docs/logo.svg" alt="Stykówka logo" width="84" height="84" />
 </p>
 
 <h1 align="center">Stykówka</h1>
