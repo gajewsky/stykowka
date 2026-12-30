@@ -240,6 +240,27 @@ class FactoryEngine:
             "front_dpi": int(batch["front_dpi"]),
             "created_at": batch["created_at"],
         }
+        photo_notes: dict[str, dict[str, Any]] = {}
+        for photo in self.db.list_photos_for_batch(batch["id"]):
+            p_people = [
+                item.strip()
+                for part in (photo.get("people_hint") or "").replace("\n", ",").split(",")
+                for item in [part]
+                if item.strip()
+            ]
+            entry: dict[str, Any] = {}
+            if p_people:
+                entry["people"] = p_people
+            if (photo.get("date_hint") or "").strip():
+                entry["date_hint"] = str(photo["date_hint"]).strip()
+            if (photo.get("location_hint") or "").strip():
+                entry["location_hint"] = str(photo["location_hint"]).strip()
+            if (photo.get("note") or "").strip():
+                entry["note"] = str(photo["note"]).strip()
+            if entry:
+                photo_notes[photo["id"]] = entry
+        if photo_notes:
+            payload["photos"] = photo_notes
         yaml_path = bdir / "batch.yaml"
         tmp_path = bdir / ".batch.yaml.tmp"
         tmp_path.write_text(
@@ -778,30 +799,56 @@ class FactoryEngine:
         height: float | None = None,
         angle_deg: float | None = None,
         quarter_turns: int | None = None,
+        note: str | None = None,
+        people_hint: str | None = None,
+        date_hint: str | None = None,
+        location_hint: str | None = None,
     ) -> dict[str, Any]:
         photo = self.db.get_photo(photo_id)
         if photo is None:
             raise KeyError(f"Photo {photo_id} not found")
-        sheet = self.db.get_sheet(photo["sheet_id"])
-        assert sheet is not None
-        new_w = max(20.0, width) if width is not None else photo["width"]
-        new_h = max(20.0, height) if height is not None else photo["height"]
-        new_turns = quarter_turns if quarter_turns is not None else photo["quarter_turns"]
-        dims = measure_print(new_w, new_h, int(sheet["front_dpi"]), new_turns)
-        updated = self.db.update_photo_geometry(
-            photo_id,
-            center_x=center_x if center_x is not None else photo["center_x"],
-            center_y=center_y if center_y is not None else photo["center_y"],
-            width=new_w,
-            height=new_h,
-            angle_deg=angle_deg if angle_deg is not None else photo["angle_deg"],
-            quarter_turns=new_turns,
-            print_width_mm=dims.width_mm,
-            print_height_mm=dims.height_mm,
-            print_format=dims.print_format,
-        )
-        assert updated is not None
-        self._reexport_photo(updated, sheet)
+
+        geom_changed = any(v is not None for v in (center_x, center_y, width, height, angle_deg, quarter_turns))
+        ctx_changed = any(v is not None for v in (note, people_hint, date_hint, location_hint))
+
+        updated = photo
+        if geom_changed:
+            sheet = self.db.get_sheet(photo["sheet_id"])
+            assert sheet is not None
+            new_w = max(20.0, width) if width is not None else photo["width"]
+            new_h = max(20.0, height) if height is not None else photo["height"]
+            new_turns = quarter_turns if quarter_turns is not None else photo["quarter_turns"]
+            dims = measure_print(new_w, new_h, int(sheet["front_dpi"]), new_turns)
+            res = self.db.update_photo_geometry(
+                photo_id,
+                center_x=center_x if center_x is not None else photo["center_x"],
+                center_y=center_y if center_y is not None else photo["center_y"],
+                width=new_w,
+                height=new_h,
+                angle_deg=angle_deg if angle_deg is not None else photo["angle_deg"],
+                quarter_turns=new_turns,
+                print_width_mm=dims.width_mm,
+                print_height_mm=dims.height_mm,
+                print_format=dims.print_format,
+            )
+            assert res is not None
+            updated = res
+            self._reexport_photo(updated, sheet)
+
+        if ctx_changed:
+            res = self.db.update_photo_context(
+                photo_id,
+                note=note.strip() if note is not None else None,
+                people_hint=people_hint.strip() if people_hint is not None else None,
+                date_hint=date_hint.strip() if date_hint is not None else None,
+                location_hint=location_hint.strip() if location_hint is not None else None,
+            )
+            assert res is not None
+            updated = res
+            batch = self.db.get_batch(updated["batch_id"])
+            if batch:
+                self.write_batch_yaml(batch)
+
         return updated
 
     def add_photo_region(
@@ -852,15 +899,20 @@ class FactoryEngine:
         assert created_row is not None
         return created_row
 
-    def delete_photo(self, photo_id: str) -> None:
+    def delete_photo(self, photo_id: str, *, sync_yaml: bool = True) -> None:
         photo = self.db.get_photo(photo_id)
         if photo is None:
             return
+        has_ctx = any((photo.get(k) or "").strip() for k in ("note", "people_hint", "date_hint", "location_hint"))
         for key in ("crop_path", "thumb_path", "back_crop_path", "back_thumb_path"):
             rel = photo.get(key)
             if rel:
                 (self.settings.data_dir / rel).unlink(missing_ok=True)
         self.db.delete_photo(photo_id)
+        if sync_yaml and has_ctx:
+            batch = self.db.get_batch(photo["batch_id"])
+            if batch:
+                self.write_batch_yaml(batch)
 
     def redetect_sheet(self, sheet_id: str, *, trim_margins: bool | None = None) -> dict[str, Any]:
         sheet = self.db.get_sheet(sheet_id)
@@ -870,9 +922,16 @@ class FactoryEngine:
         assert batch is not None
         use_trim = bool(batch["trim_margins"]) if trim_margins is None else bool(trim_margins)
 
-        # Remove existing photos for this sheet first.
+        # Preserve per-photo context notes by frame position across re-detection.
+        saved_ctx: dict[int, dict[str, str]] = {}
         for existing in self.db.list_photos_for_sheet(sheet_id):
-            self.delete_photo(existing["id"])
+            saved_ctx[int(existing["position"])] = {
+                "note": existing.get("note", ""),
+                "people_hint": existing.get("people_hint", ""),
+                "date_hint": existing.get("date_hint", ""),
+                "location_hint": existing.get("location_hint", ""),
+            }
+            self.delete_photo(existing["id"], sync_yaml=False)
 
         self.db.update_sheet_trim(sheet_id, trim_margins=use_trim)
         rgb = load_rgb(self.settings.data_dir / sheet["front_path"])
@@ -912,6 +971,7 @@ class FactoryEngine:
                 photo_meta=photo_meta,
             )
             save_preview_jpg(cropped, self.settings.data_dir / thumb_rel, max_edge=700)
+            prev_ctx = saved_ctx.get(idx, {})
             self.db.insert_photo(
                 {
                     "id": photo_id,
@@ -929,10 +989,15 @@ class FactoryEngine:
                     "print_format": dims.print_format,
                     "crop_path": crop_rel,
                     "thumb_path": thumb_rel,
+                    "note": prev_ctx.get("note", ""),
+                    "people_hint": prev_ctx.get("people_hint", ""),
+                    "date_hint": prev_ctx.get("date_hint", ""),
+                    "location_hint": prev_ctx.get("location_hint", ""),
                     "created_at": created,
                     "updated_at": created,
                 }
             )
+        self.write_batch_yaml(batch)
         return self.get_sheet_detail(sheet_id)
 
     def auto_orient_sheet(self, sheet_id: str) -> dict[str, Any]:
@@ -1046,12 +1111,15 @@ class FactoryEngine:
         if sheet is None:
             return
         for p in self.db.list_photos_for_sheet(sheet_id):
-            self.delete_photo(p["id"])
+            self.delete_photo(p["id"], sync_yaml=False)
         for key in ("front_path", "front_preview_path", "back_path", "back_preview_path"):
             rel = sheet.get(key)
             if rel:
                 (self.settings.data_dir / rel).unlink(missing_ok=True)
         self.db.delete_sheet(sheet_id)
+        batch = self.db.get_batch(sheet["batch_id"])
+        if batch:
+            self.write_batch_yaml(batch)
 
     def get_sheet_detail(self, sheet_id: str) -> dict[str, Any]:
         sheet = self.db.get_sheet(sheet_id)

@@ -2,6 +2,7 @@
   const ICON_VOL_ON = `<svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><polygon points="11 5 6 9 2 9 2 15 6 15 11 19 11 5"/><path d="M15.54 8.46a5 5 0 0 1 0 7.07"/><path d="M19.07 4.93a10 10 0 0 1 0 14.14"/></svg>`;
   const ICON_VOL_OFF = `<svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><polygon points="11 5 6 9 2 9 2 15 6 15 11 19 11 5"/><line x1="22" y1="9" x2="16" y2="15"/><line x1="16" y1="9" x2="22" y2="15"/></svg>`;
   const ICON_ROTATE = `<svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="M21 12a9 9 0 1 1-9-9c2.52 0 4.93 1 6.74 2.74L21 8"/><path d="M21 3v5h-5"/></svg>`;
+  const ICON_NOTE = `<svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/></svg>`;
   const ICON_CROP = `<svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="M6 2v14a2 2 0 0 0 2 2h14"/><path d="M18 22V8a2 2 0 0 0-2-2H2"/></svg>`;
   const ICON_TRASH = `<svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="M3 6h18"/><path d="M19 6v14c0 1-1 2-2 2H7c-1 0-2-1-2-2V6"/><path d="M8 6V4c0-1 1-2 2-2h4c1 0 2 1 2 2v2"/></svg>`;
 
@@ -16,9 +17,38 @@
     selectedDpi: 600,
     trimMargins: false,
     editingBatchId: null,
+    editingPhotoId: null,
     lightboxPhotoId: null,
     lightboxSide: "front",
   };
+
+  function escapeHtml(str) {
+    return String(str || "")
+      .replace(/&/g, "&amp;")
+      .replace(/</g, "&lt;")
+      .replace(/>/g, "&gt;")
+      .replace(/"/g, "&quot;");
+  }
+
+  function photoHasContext(p) {
+    return Boolean(
+      (p.note && p.note.trim()) ||
+      (p.people_hint && p.people_hint.trim()) ||
+      (p.date_hint && p.date_hint.trim()) ||
+      (p.location_hint && p.location_hint.trim())
+    );
+  }
+
+  function formatPhotoContextSummary(p) {
+    const parts = [];
+    if (p.date_hint && p.date_hint.trim()) parts.push(p.date_hint.trim());
+    if (p.location_hint && p.location_hint.trim()) parts.push(p.location_hint.trim());
+    if (p.people_hint && p.people_hint.trim()) parts.push(p.people_hint.trim());
+    const prefix = parts.join(" · ");
+    const note = (p.note || "").trim();
+    if (prefix && note) return `${prefix} — ${note}`;
+    return prefix || note;
+  }
 
   const $ = (id) => document.getElementById(id);
 
@@ -265,6 +295,8 @@
         ? `${p.print_format} (${Math.round(p.print_width_mm)}×${Math.round(p.print_height_mm)} mm) · `
         : "";
       const dims = `${sizeLabel}${Math.round(dispW)}×${Math.round(dispH)} px`;
+      const hasNote = photoHasContext(p);
+      const noteSummary = hasNote ? formatPhotoContextSummary(p) : "";
 
       card.innerHTML = `
         <div class="print-stage ${hasBack ? "has-back" : ""}" data-zoom="${p.id}">
@@ -278,14 +310,19 @@
             <div class="print-dims">${dims}</div>
           </div>
           <div class="print-actions">
+            <button type="button" class="icon-btn ${hasNote ? "has-note" : ""}" data-note="${p.id}" title="${hasNote ? "Edit photo context" : "Add photo context"}" aria-label="Photo context">${ICON_NOTE}</button>
             <button type="button" class="icon-btn" data-rot="${p.id}" title="Rotate 90° clockwise" aria-label="Rotate 90 degrees">${ICON_ROTATE}</button>
             <button type="button" class="icon-btn" data-edit="${p.id}" title="Edit crop" aria-label="Edit crop">${ICON_CROP}</button>
             <button type="button" class="icon-btn icon-btn-danger" data-del="${p.id}" title="Delete crop" aria-label="Delete crop">${ICON_TRASH}</button>
           </div>
         </div>
+        ${hasNote ? `<button type="button" class="print-note-strip" data-note-strip="${p.id}" title="${escapeHtml(noteSummary)}">${escapeHtml(noteSummary)}</button>` : ""}
       `;
 
       card.querySelector("[data-zoom]").addEventListener("click", () => openLightbox(p.id));
+      card.querySelector("[data-note]").addEventListener("click", () => openPhotoContextModal(p));
+      const strip = card.querySelector("[data-note-strip]");
+      if (strip) strip.addEventListener("click", () => openPhotoContextModal(p));
       card.querySelector("[data-rot]").addEventListener("click", () => rotatePhoto(p));
       card.querySelector("[data-edit]").addEventListener("click", () => openCropEditor(sheet, p.id));
       card.querySelector("[data-del]").addEventListener("click", () => deletePhoto(p.id));
@@ -583,6 +620,67 @@
     }
   });
 
+  // ---- Photo Context modal ----
+  function openPhotoContextModal(photo) {
+    state.editingPhotoId = photo.id;
+    $("modal-photo-ctx-title").textContent = `Context · ${photo.id}`;
+    $("f-photo-note").value = photo.note || "";
+    $("f-photo-people").value = photo.people_hint || "";
+    $("f-photo-date").value = photo.date_hint || "";
+    $("f-photo-loc").value = photo.location_hint || "";
+    $("btn-clear-photo-ctx").classList.toggle("hidden", !photoHasContext(photo));
+    $("modal-photo-context").classList.remove("hidden");
+    $("f-photo-note").focus();
+  }
+
+  function closePhotoContextModal() {
+    state.editingPhotoId = null;
+    $("modal-photo-context").classList.add("hidden");
+  }
+
+  async function savePhotoContext(payload) {
+    const id = state.editingPhotoId;
+    if (!id) return;
+    try {
+      await api(`/api/photos/${id}`, {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(payload),
+      });
+      closePhotoContextModal();
+      await loadSheets(state.activeBatchId, state.activeSheetId);
+      showToast(`Saved context for ${id}`, "ok", 2500);
+    } catch (err) {
+      showToast(err.message, "err");
+    }
+  }
+
+  $("form-photo-ctx").addEventListener("submit", async (e) => {
+    e.preventDefault();
+    await savePhotoContext({
+      note: $("f-photo-note").value.trim(),
+      people_hint: $("f-photo-people").value.trim(),
+      date_hint: $("f-photo-date").value.trim(),
+      location_hint: $("f-photo-loc").value.trim(),
+    });
+  });
+
+  $("f-photo-note").addEventListener("keydown", (e) => {
+    if ((e.ctrlKey || e.metaKey) && e.key === "Enter") {
+      e.preventDefault();
+      $("form-photo-ctx").requestSubmit();
+    }
+  });
+
+  $("btn-clear-photo-ctx").addEventListener("click", async () => {
+    await savePhotoContext({ note: "", people_hint: "", date_hint: "", location_hint: "" });
+  });
+  $("btn-cancel-photo-ctx").addEventListener("click", closePhotoContextModal);
+  $("btn-cancel-photo-ctx-x").addEventListener("click", closePhotoContextModal);
+  $("modal-photo-context").addEventListener("click", (e) => {
+    if (e.target === $("modal-photo-context")) closePhotoContextModal();
+  });
+
   // ---- Lightbox (Loupe) ----
   function openLightbox(photoId) {
     state.lightboxPhotoId = photoId;
@@ -630,6 +728,18 @@
     }
     $("lb-prev").disabled = idx <= 0;
     $("lb-next").disabled = idx >= sheet.photos.length - 1;
+
+    const hasNote = photoHasContext(p);
+    const lbNoteBtn = $("lb-note");
+    lbNoteBtn.classList.toggle("btn-note-active", hasNote);
+    const lbNoteBar = $("lb-note-bar");
+    if (hasNote) {
+      lbNoteBar.textContent = formatPhotoContextSummary(p);
+      lbNoteBar.classList.remove("hidden");
+    } else {
+      lbNoteBar.textContent = "";
+      lbNoteBar.classList.add("hidden");
+    }
   }
 
   function stepLightbox(delta) {
@@ -650,6 +760,16 @@
   $("lb-toggle-side").addEventListener("click", () => {
     state.lightboxSide = state.lightboxSide === "front" ? "back" : "front";
     renderLightbox();
+  });
+  $("lb-note").addEventListener("click", () => {
+    const sheet = getActiveSheet();
+    const p = sheet && sheet.photos.find((x) => x.id === state.lightboxPhotoId);
+    if (p) openPhotoContextModal(p);
+  });
+  $("lb-note-bar").addEventListener("click", () => {
+    const sheet = getActiveSheet();
+    const p = sheet && sheet.photos.find((x) => x.id === state.lightboxPhotoId);
+    if (p) openPhotoContextModal(p);
   });
   $("lb-rotate").addEventListener("click", async () => {
     const sheet = getActiveSheet();
@@ -1058,22 +1178,27 @@
   window.addEventListener("keydown", (e) => {
     const tag = (e.target && e.target.tagName) || "";
     const lightboxOpen = !$("modal-lightbox").classList.contains("hidden");
+    const photoCtxOpen = !$("modal-photo-context").classList.contains("hidden");
     const batchOpen = !$("modal-batch").classList.contains("hidden");
     const editorOpen = !$("modal-editor").classList.contains("hidden");
     const remoteOpen = !$("modal-remote").classList.contains("hidden");
 
     if (e.key === "Escape") {
-      if (lightboxOpen) closeLightbox();
+      if (photoCtxOpen) closePhotoContextModal();
+      else if (lightboxOpen) closeLightbox();
       else if (remoteOpen) closeRemoteModal();
       else if (editorOpen) $("modal-editor").classList.add("hidden");
       else if (batchOpen) closeBatchModal();
       return;
     }
 
+    if (photoCtxOpen) return;
+
     if (lightboxOpen) {
       if (e.key === "ArrowLeft") { e.preventDefault(); stepLightbox(-1); }
       else if (e.key === "ArrowRight") { e.preventDefault(); stepLightbox(1); }
       else if (e.key === "b" || e.key === "B") { $("lb-toggle-side").click(); }
+      else if (e.key === "n" || e.key === "N") { e.preventDefault(); $("lb-note").click(); }
       return;
     }
 

@@ -61,6 +61,10 @@ class PhotoUpdateIn(BaseModel):
     height: float | None = None
     angle_deg: float | None = None
     quarter_turns: int | None = None
+    note: str | None = None
+    people_hint: str | None = None
+    date_hint: str | None = None
+    location_hint: str | None = None
 
 
 class PhotoCreateIn(BaseModel):

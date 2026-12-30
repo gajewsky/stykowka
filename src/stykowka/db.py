@@ -70,6 +70,10 @@ CREATE TABLE IF NOT EXISTS photos (
     back_width REAL,
     back_height REAL,
     back_angle_deg REAL,
+    note TEXT NOT NULL DEFAULT '',
+    people_hint TEXT NOT NULL DEFAULT '',
+    date_hint TEXT NOT NULL DEFAULT '',
+    location_hint TEXT NOT NULL DEFAULT '',
     created_at TEXT NOT NULL,
     updated_at TEXT NOT NULL
 );
@@ -126,6 +130,14 @@ class FactoryDB:
                 conn.execute("ALTER TABLE photos ADD COLUMN print_height_mm REAL")
             if "print_format" not in pcols:
                 conn.execute("ALTER TABLE photos ADD COLUMN print_format TEXT NOT NULL DEFAULT ''")
+            if "note" not in pcols:
+                conn.execute("ALTER TABLE photos ADD COLUMN note TEXT NOT NULL DEFAULT ''")
+            if "people_hint" not in pcols:
+                conn.execute("ALTER TABLE photos ADD COLUMN people_hint TEXT NOT NULL DEFAULT ''")
+            if "date_hint" not in pcols:
+                conn.execute("ALTER TABLE photos ADD COLUMN date_hint TEXT NOT NULL DEFAULT ''")
+            if "location_hint" not in pcols:
+                conn.execute("ALTER TABLE photos ADD COLUMN location_hint TEXT NOT NULL DEFAULT ''")
             scols = {row["name"] for row in conn.execute("PRAGMA table_info(sheets)").fetchall()}
             if "trim_margins" not in scols:
                 conn.execute("ALTER TABLE sheets ADD COLUMN trim_margins INTEGER NOT NULL DEFAULT 0")
@@ -341,8 +353,10 @@ class FactoryDB:
                     id, batch_id, sheet_id, position,
                     center_x, center_y, width, height, angle_deg, quarter_turns,
                     print_width_mm, print_height_mm, print_format,
-                    crop_path, thumb_path, created_at, updated_at
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    crop_path, thumb_path,
+                    note, people_hint, date_hint, location_hint,
+                    created_at, updated_at
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 """,
                 (
                     photo["id"],
@@ -360,6 +374,10 @@ class FactoryDB:
                     photo.get("print_format", ""),
                     photo["crop_path"],
                     photo["thumb_path"],
+                    photo.get("note", ""),
+                    photo.get("people_hint", ""),
+                    photo.get("date_hint", ""),
+                    photo.get("location_hint", ""),
                     photo["created_at"],
                     photo["updated_at"],
                 ),
@@ -376,7 +394,7 @@ class FactoryDB:
     def list_photos_for_batch(self, batch_id: str) -> list[dict[str, Any]]:
         with self.connect() as conn:
             rows = conn.execute(
-                "SELECT * FROM photos WHERE batch_id = ? ORDER BY id DESC",
+                "SELECT * FROM photos WHERE batch_id = ? ORDER BY id ASC",
                 (batch_id,),
             ).fetchall()
             return [dict(r) for r in rows]
@@ -434,6 +452,33 @@ class FactoryDB:
                     photo_id,
                 ),
             )
+        return self.get_photo(photo_id)
+
+    def update_photo_context(
+        self,
+        photo_id: str,
+        *,
+        note: str | None = None,
+        people_hint: str | None = None,
+        date_hint: str | None = None,
+        location_hint: str | None = None,
+    ) -> dict[str, Any] | None:
+        fields = {
+            k: v
+            for k, v in {
+                "note": note,
+                "people_hint": people_hint,
+                "date_hint": date_hint,
+                "location_hint": location_hint,
+            }.items()
+            if v is not None
+        }
+        if not fields:
+            return self.get_photo(photo_id)
+        sets = ", ".join(f"{k} = ?" for k in fields)
+        vals = list(fields.values()) + [now_iso(), photo_id]
+        with self.connect() as conn:
+            conn.execute(f"UPDATE photos SET {sets}, updated_at = ? WHERE id = ?", vals)
         return self.get_photo(photo_id)
 
     def update_photo_print_meta(
