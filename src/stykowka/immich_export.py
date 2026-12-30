@@ -18,21 +18,6 @@ from PIL import Image
 from stykowka.printmeta import inject_jpeg_metadata
 
 
-DEFAULT_AI_MODEL = "unknown"
-
-# Controlled flat tag vocabulary (2-4 tags per photo; years, cities, and fine details live in date/GPS/description).
-CONTROLLED_TAGS: frozenset[str] = frozenset({
-    # Okazja / typ
-    "wakacje", "wycieczka", "podróż", "rodzina", "dom",
-    "święta", "urodziny", "ślub", "komunia", "szkoła", "impreza",
-    # Scena / klimat
-    "plaża", "morze", "góry", "miasto", "zabytki",
-    "przyroda", "portret", "grupa", "noc", "czarno-białe",
-    # Status archiwalny
-    "data-przyblizona", "do-identyfikacji", "ma-rewers",
-})
-
-
 def _deg_to_dms_rationals(decimal_deg: float) -> tuple[float, float, float]:
     val = abs(float(decimal_deg))
     deg = int(val)
@@ -81,8 +66,9 @@ def build_enriched_exif(
     comment_payload = {
         **base_meta,
         "date_precision": ai_entry.get("date_precision", "estimated"),
-        "ai_model": ai_entry.get("ai_model", DEFAULT_AI_MODEL),
     }
+    if ai_entry.get("ai_model"):
+        comment_payload["ai_model"] = str(ai_entry["ai_model"])
     comment_json = json.dumps(comment_payload, ensure_ascii=True, separators=(",", ":"))
     exif_ifd[0x9286] = b"ASCII\x00\x00\x00" + comment_json.encode("ascii")
     return exif.tobytes()
@@ -94,7 +80,7 @@ def build_enriched_xmp(
     base_meta: dict[str, Any],
     ai_entry: dict[str, Any],
 ) -> bytes:
-    """Build UTF-8 XMP packet with Polish description, tags, location, and print dimensions."""
+    """Build UTF-8 XMP packet with description, tags, location, and print dimensions."""
     attrs: list[tuple[str, str]] = [
         ("stykowka:ScanDPI", str(int(dpi))),
         ("stykowka:PhotoId", str(base_meta.get("photo_id", ""))),
@@ -102,8 +88,9 @@ def build_enriched_xmp(
         ("stykowka:SheetId", str(base_meta.get("sheet_id", ""))),
         ("stykowka:Side", str(base_meta.get("side", "front"))),
         ("stykowka:DatePrecision", str(ai_entry.get("date_precision", "estimated"))),
-        ("stykowka:AiModel", str(ai_entry.get("ai_model", DEFAULT_AI_MODEL))),
     ]
+    if ai_entry.get("ai_model"):
+        attrs.append(("stykowka:AiModel", str(ai_entry["ai_model"])))
     if base_meta.get("print_mm"):
         attrs.append(("stykowka:PrintWidthMM", f"{base_meta['print_mm'][0]:.1f}"))
         attrs.append(("stykowka:PrintHeightMM", f"{base_meta['print_mm'][1]:.1f}"))
@@ -121,7 +108,7 @@ def build_enriched_xmp(
     attr_xml = " ".join(f"{k}={quoteattr(v)}" for k, v in attrs)
 
     children: list[str] = []
-    desc = (ai_entry.get("description_pl") or "").strip()
+    desc = (ai_entry.get("description") or ai_entry.get("description_pl") or "").strip()
     if desc:
         children.append(
             '<dc:description><rdf:Alt>'
@@ -360,7 +347,7 @@ def main() -> None:
         aid = client.upload_asset(jpg_path, photo_id=entry["photo_id"], date_iso=entry.get("date_iso", ""))
         client.update_asset(
             aid,
-            description=entry.get("description_pl"),
+            description=entry.get("description") or entry.get("description_pl"),
             date_iso=entry.get("date_iso"),
             latitude=entry.get("latitude"),
             longitude=entry.get("longitude"),

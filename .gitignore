@@ -1,6 +1,8 @@
 .venv/
+.agents/
 __pycache__/
 *.pyc
+*.egg-info/
 data/
 .env
 *.log
