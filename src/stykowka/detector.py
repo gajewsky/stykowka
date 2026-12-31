@@ -140,8 +140,9 @@ class OpenCvPhotoDetector:
             return []
         small, scale_x, scale_y = _downscale(image, self._config.max_edge)
         gray = cv2.cvtColor(small, cv2.COLOR_RGB2GRAY)
-        foreground, lid_level = self._foreground_mask(small, gray)
+        foreground, lid_level, bg_rgb, bg_mad = self._foreground_mask(small, gray)
         regions = self._recover_faded_regions(gray, self._regions(foreground))
+        regions = _merge_split_fragments(regions)
         bg_mask = 255 - foreground
         regions = [_trim_backdrop_edges(bg_mask, region) for region in regions]
         found = [
@@ -154,6 +155,11 @@ class OpenCvPhotoDetector:
             )
             for region in regions
         ]
+        if found:
+            found = [
+                _refine_region_edges(image, region, bg_rgb, bg_mad, lid_level)
+                for region in found
+            ]
         if self._config.trim_margins and found:
             full_gray = gray if small is image else cv2.cvtColor(image, cv2.COLOR_RGB2GRAY)
             found = [self._trim_margins(full_gray, region, lid_level) for region in found]
@@ -247,7 +253,9 @@ class OpenCvPhotoDetector:
             angle_deg=region.angle_deg,
         )
 
-    def _foreground_mask(self, rgb: np.ndarray, gray: np.ndarray) -> tuple[np.ndarray, float]:
+    def _foreground_mask(
+        self, rgb: np.ndarray, gray: np.ndarray
+    ) -> tuple[np.ndarray, float, np.ndarray, float]:
         height, width = gray.shape
         band = max(4, int(round(min(height, width) * 0.04)))
         border_g = np.concatenate(
@@ -277,6 +285,8 @@ class OpenCvPhotoDetector:
 
         best_mask: np.ndarray | None = None
         best_level = float(np.median(border_g))
+        best_bg_rgb = np.median(border_rgb, axis=0).astype(np.float32)
+        best_bg_mad = 3.0
         best_score: tuple[int, float] | None = None
         for level in _lid_levels(border_g):
             near_mask = np.abs(border_g.astype(np.float32) - level) <= 18.0
@@ -291,9 +301,11 @@ class OpenCvPhotoDetector:
             if best_score is None or score > best_score:
                 best_mask = mask
                 best_level = level
+                best_bg_rgb = bg_rgb
+                best_bg_mad = bg_mad
                 best_score = score
         assert best_mask is not None
-        return best_mask, best_level
+        return best_mask, best_level, best_bg_rgb, best_bg_mad
 
     def _flood_foreground(
         self,
@@ -393,6 +405,301 @@ class OpenCvPhotoDetector:
                 )
             )
         return found
+
+
+def _merge_split_fragments(regions: list[DetectedRegion]) -> list[DetectedRegion]:
+    """Re-attach small corner/edge fragments detached by a dark object touching the border."""
+    if len(regions) < 2:
+        return regions
+    ordered = sorted(regions, key=lambda r: r.width * r.height, reverse=True)
+    merged: list[DetectedRegion] = []
+    consumed: set[int] = set()
+
+    for i, parent in enumerate(ordered):
+        if i in consumed:
+            continue
+        cur = parent
+        changed = True
+        while changed:
+            changed = False
+            rad = np.deg2rad(cur.angle_deg)
+            c, s = float(np.cos(rad)), float(np.sin(rad))
+            hw, hh = cur.width / 2.0, cur.height / 2.0
+            cur_area = cur.width * cur.height
+
+            for j, frag in enumerate(ordered):
+                if j <= i or j in consumed:
+                    continue
+                if frag.width * frag.height > 0.30 * cur_area:
+                    continue
+                # Small irregular fragments can have noisier minAreaRect angles; allow up to 15 deg.
+                da = abs(((frag.angle_deg - cur.angle_deg + 45.0) % 90.0) - 45.0)
+                if da > 15.0:
+                    continue
+                frad = np.deg2rad(frag.angle_deg)
+                fc, fs = float(np.cos(frad)), float(np.sin(frad))
+                fhw, fhh = frag.width / 2.0, frag.height / 2.0
+                f_pts = np.array(
+                    [
+                        [frag.center_x + ux * fc - uy * fs, frag.center_y + ux * fs + uy * fc]
+                        for ux, uy in ((-fhw, -fhh), (fhw, -fhh), (fhw, fhh), (-fhw, fhh))
+                    ],
+                    dtype=np.float64,
+                )
+                dx = f_pts[:, 0] - cur.center_x
+                dy = f_pts[:, 1] - cur.center_y
+                u = dx * c + dy * s
+                v = -dx * s + dy * c
+                u_min, u_max = float(u.min()), float(u.max())
+                v_min, v_max = float(v.min()), float(v.max())
+
+                u_inside = (u_min >= -hw - 0.06 * cur.width) and (u_max <= hw + 0.06 * cur.width)
+                v_inside = (v_min >= -hh - 0.06 * cur.height) and (v_max <= hh + 0.06 * cur.height)
+                gap_u = max(0.0, u_min - hw, -hw - u_max)
+                gap_v = max(0.0, v_min - hh, -hh - v_max)
+                if not (
+                    (u_inside and gap_v <= 0.04 * cur.height)
+                    or (v_inside and gap_u <= 0.04 * cur.width)
+                ):
+                    continue
+
+                nu_min, nu_max = min(-hw, u_min), max(hw, u_max)
+                nv_min, nv_max = min(-hh, v_min), max(hh, v_max)
+                nw, nh = nu_max - nu_min, nv_max - nv_min
+                aspect = max(nw, nh) / max(1.0, min(nw, nh))
+                if aspect > 1.85 or max(nw, nh) > max(cur.width, cur.height) * 1.35:
+                    continue
+
+                du = (nu_min + nu_max) / 2.0
+                dv = (nv_min + nv_max) / 2.0
+                cur = DetectedRegion(
+                    center_x=cur.center_x + du * c - dv * s,
+                    center_y=cur.center_y + du * s + dv * c,
+                    width=nw,
+                    height=nh,
+                    angle_deg=cur.angle_deg,
+                )
+                consumed.add(j)
+                changed = True
+                break
+        merged.append(cur)
+    return merged
+
+
+def _fit_outermost_line(
+    xs: list[float], ys: list[float], max_slope: float, tol: float = 2.2
+) -> tuple[float, float, int, int] | None:
+    """Fit the outermost straight paper edge through strip transitions without cutting into photo."""
+    n = len(xs)
+    if n < 5:
+        return None
+    x_arr = np.asarray(xs, dtype=np.float64)
+    y_arr = np.asarray(ys, dtype=np.float64)
+    span_x = float(x_arr.max() - x_arr.min())
+    if span_x <= 1.0:
+        return None
+
+    best: tuple[float, float, float, np.ndarray, int, int] | None = None
+    for i in range(n):
+        for j in range(i + 1, n):
+            dx = x_arr[j] - x_arr[i]
+            if abs(dx) < 0.15 * span_x:
+                continue
+            slope = float((y_arr[j] - y_arr[i]) / dx)
+            if abs(slope) > max_slope:
+                continue
+            intercept = float(y_arr[i] - slope * x_arr[i])
+            pred = slope * x_arr + intercept
+            resid = y_arr - pred
+            inliers = np.abs(resid) <= tol
+            outside = resid < -(tol * 1.6)
+            n_in = int(inliers.sum())
+            n_out = int(outside.sum())
+            score = n_in * 10.0 - n_out * 25.0 - float(np.median(pred)) * 0.02
+            if best is None or score > best[0]:
+                best = (score, slope, intercept, inliers, n_in, n_out)
+
+    if best is None or best[4] < max(5, int(n * 0.28)):
+        return None
+    _, slope, intercept, inliers, n_in, n_out = best
+    if n_in >= 2:
+        slope_fit, _ = np.polyfit(x_arr[inliers], y_arr[inliers], 1)
+        slope = float(np.clip(slope_fit, -max_slope, max_slope))
+        intercept = float(np.median(y_arr[inliers] - slope * x_arr[inliers]))
+    return slope, intercept, n_in, n_out
+
+
+def _refine_region_edges(
+    image: np.ndarray,
+    region: DetectedRegion,
+    bg_rgb: np.ndarray,
+    bg_mad: float,
+    lid_level: float,
+    *,
+    max_patch_edge: int = 1800,
+) -> DetectedRegion:
+    """Refine rotation angle and 4 straight edges on a high-res padded RGB crop.
+
+    Eliminates both thin uniform backdrop rims (from coarse downscale dilation)
+    and triangular backdrop wedges (from minAreaRect tilt or skewed lab guillotine cuts).
+    """
+    short_side = min(region.width, region.height)
+    if short_side < 80:
+        return region
+    pad = max(24.0, round(short_side * 0.035))
+
+    def extract_patch(reg: DetectedRegion) -> tuple[np.ndarray, float, float]:
+        pw = reg.width + 2.0 * pad
+        ph = reg.height + 2.0 * pad
+        raw = crop_rotated_rect(image, reg.center_x, reg.center_y, pw, ph, reg.angle_deg)
+        rh, rw = raw.shape[:2]
+        scale = min(1.0, max_patch_edge / max(rh, rw))
+        if scale < 1.0:
+            small = cv2.resize(
+                raw,
+                (max(1, int(round(rw * scale))), max(1, int(round(rh * scale)))),
+                interpolation=cv2.INTER_AREA,
+            )
+        else:
+            small = raw
+        return small, rw / small.shape[1], rh / small.shape[0]
+
+    def outside_bg_mask(patch_rgb: np.ndarray) -> np.ndarray:
+        pf = patch_rgb.astype(np.float32)
+        gray = cv2.cvtColor(patch_rgb, cv2.COLOR_RGB2GRAY).astype(np.float32)
+        mean = cv2.blur(gray, (3, 3))
+        sq_mean = cv2.blur(gray * gray, (3, 3))
+        lstd = np.sqrt(np.maximum(0.0, sq_mean - mean * mean))
+
+        sdiff = pf - bg_rgb.reshape(1, 1, 3)
+        mdiff = np.max(np.abs(sdiff), axis=2)
+        chroma = np.max(sdiff, axis=2) - np.min(sdiff, axis=2)
+
+        tol = max(14.0, min(26.0, bg_mad * 5.5 + 10.0))
+        core_tol = max(9.0, bg_mad * 3.5 + 5.0)
+        std_cap = max(10.0, bg_mad * 5.5 + 6.0)
+        cand = ((mdiff <= core_tol) & (chroma <= 12.0)) | (
+            (mdiff <= tol) & (chroma <= 12.0) & (lstd <= std_cap)
+        )
+        if lid_level < 100.0:
+            cand = cand | (
+                (gray < max(30.0, lid_level * 0.85)) & (chroma <= 14.0) & (lstd <= 14.0)
+            )
+
+        _, labels = cv2.connectedComponents(cand.astype(np.uint8), connectivity=4)
+        edge_labels: set[int] = set(np.unique(labels[0, :]).tolist())
+        edge_labels.update(np.unique(labels[-1, :]).tolist())
+        edge_labels.update(np.unique(labels[:, 0]).tolist())
+        edge_labels.update(np.unique(labels[:, -1]).tolist())
+        edge_labels.discard(0)
+        return np.isin(labels, list(edge_labels))
+
+    def side_profile(
+        bg_2d: np.ndarray, limit_px: float, n_strips: int = 32, run: int = 5
+    ) -> tuple[list[float], list[float]]:
+        h, w = bg_2d.shape
+        lim = min(h - run - 1, int(round(limit_px)))
+        if lim < 4:
+            return [], []
+        skip = max(2, int(round(w * 0.06)))
+        xs: list[float] = []
+        ys: list[float] = []
+        for cidx in np.array_split(np.arange(skip, w - skip), n_strips):
+            if len(cidx) == 0:
+                continue
+            solid = bg_2d[: lim + run, cidx].mean(axis=1) < 0.25
+            for y in range(lim):
+                if solid[y : y + run].all():
+                    if y > 0:
+                        xs.append(float(cidx.mean()))
+                        ys.append(float(y))
+                    break
+        return xs, ys
+
+    # Pass 1: consensus rotation correction across all 4 straight paper edges.
+    patch, sx, sy = extract_patch(region)
+    obg = outside_bg_mask(patch)
+    max_slope_p1 = float(np.tan(np.deg2rad(3.0)))
+    votes: list[tuple[float, int]] = []
+    for arr, sign, lim in (
+        (obg, +1.0, pad / sy + patch.shape[0] * 0.08),
+        (obg[::-1, :], -1.0, pad / sy + patch.shape[0] * 0.08),
+        (obg.T, -1.0, pad / sx + patch.shape[1] * 0.08),
+        (obg.T[::-1, :], +1.0, pad / sx + patch.shape[1] * 0.08),
+    ):
+        xs, ys = side_profile(arr, lim)
+        fit = _fit_outermost_line(xs, ys, max_slope_p1)
+        if fit is not None:
+            slope, _intercept, n_in, n_out = fit
+            if n_out <= 2 and n_in >= 8:
+                deg = sign * float(np.rad2deg(np.arctan(slope)))
+                votes.append((deg, n_in))
+
+    delta_deg = 0.0
+    if votes:
+        degs = np.array([v[0] for v in votes], dtype=np.float64)
+        wts = np.array([v[1] for v in votes], dtype=np.float64)
+        order = np.argsort(degs)
+        degs, wts = degs[order], wts[order]
+        med = float(degs[np.searchsorted(np.cumsum(wts), np.sum(wts) * 0.5)])
+        close = np.abs(degs - med) <= 0.45
+        delta_deg = float(np.clip(np.average(degs[close], weights=wts[close]), -3.0, 3.0))
+
+    reg1 = DetectedRegion(
+        center_x=region.center_x,
+        center_y=region.center_y,
+        width=region.width,
+        height=region.height,
+        angle_deg=region.angle_deg + delta_deg,
+    )
+
+    # Pass 2: exact straight-edge positioning (also clears skewed guillotine edges up to 2.5 deg).
+    patch2, sx2, sy2 = extract_patch(reg1)
+    obg2 = outside_bg_mask(patch2)
+    safety_inset_full = max(1.5, min(6.0, short_side * 0.002))
+    max_slope_p2 = float(np.tan(np.deg2rad(2.5)))
+
+    def find_edge_shift(arr: np.ndarray, pad_s: float, scale: float, dim_full: float) -> float:
+        lim = pad_s + arr.shape[0] * 0.08
+        xs, ys = side_profile(arr, lim)
+        if len(ys) < 5:
+            return 0.0
+        fit = _fit_outermost_line(xs, ys, max_slope_p2, tol=2.0)
+        if fit is not None:
+            slope, intercept, _n_in, _n_out = fit
+            # Trim to the deepest corner of the straight edge so zero triangular wedge remains.
+            edge_in_patch = max(intercept, intercept + slope * arr.shape[1])
+        else:
+            edge_in_patch = float(np.percentile(ys, 20))
+
+        shift_full = (edge_in_patch - pad_s) * scale + safety_inset_full
+        max_inward = dim_full * 0.045
+        if shift_full > max_inward:
+            ei = min(arr.shape[0], int(round(edge_in_patch)))
+            if not (ei > int(pad_s) and arr[int(pad_s) : ei, :].mean() >= 0.88):
+                shift_full = max_inward
+        return float(max(-pad * 0.7, shift_full))
+
+    top = find_edge_shift(obg2, pad / sy2, sy2, reg1.height)
+    bottom = find_edge_shift(obg2[::-1, :], pad / sy2, sy2, reg1.height)
+    left = find_edge_shift(obg2.T, pad / sx2, sx2, reg1.width)
+    right = find_edge_shift(obg2.T[::-1, :], pad / sx2, sx2, reg1.width)
+
+    new_w = reg1.width - left - right
+    new_h = reg1.height - top - bottom
+    if new_w < region.width * 0.75 or new_h < region.height * 0.75:
+        return region
+    shift_x = (left - right) / 2.0
+    shift_y = (top - bottom) / 2.0
+    rad = np.deg2rad(reg1.angle_deg)
+    cos, sin = float(np.cos(rad)), float(np.sin(rad))
+    return DetectedRegion(
+        center_x=reg1.center_x + shift_x * cos - shift_y * sin,
+        center_y=reg1.center_y + shift_x * sin + shift_y * cos,
+        width=new_w,
+        height=new_h,
+        angle_deg=reg1.angle_deg,
+    )
 
 
 def _trim_backdrop_edges(
