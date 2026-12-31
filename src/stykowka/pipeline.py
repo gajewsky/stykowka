@@ -231,6 +231,7 @@ class FactoryEngine:
             "id": batch["id"],
             "slug": batch["slug"],
             "name": batch["name"],
+            "batch_type": batch.get("batch_type") or "album",
             "description": batch["description"],
             "era_hint": batch["era_hint"],
             "location_hint": batch["location_hint"],

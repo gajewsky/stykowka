@@ -204,10 +204,19 @@
         </button>
       </div>
       <form id="form-batch" class="form-stack">
-        <label class="field">
-          <span>Batch name (album, box, or envelope)</span>
-          <input id="f-batch-name" type="text" required placeholder="e.g. Summer Trip 1994">
-        </label>
+        <div class="field-row">
+          <label class="field">
+            <span>Batch name (album, box, or envelope)</span>
+            <input id="f-batch-name" type="text" required placeholder="e.g. Summer Trip 1994">
+          </label>
+          <label class="field">
+            <span>Batch type</span>
+            <select id="f-batch-type">
+              <option value="album">Album (event — establish chronology)</option>
+              <option value="loose">Loose / unrelated photos</option>
+            </select>
+          </label>
+        </div>
         <label class="field">
           <span>Context &amp; notes for AI</span>
           <textarea id="f-batch-desc" rows="3" placeholder="e.g. Shoebox from parents — family holidays and mountain trips"></textarea>

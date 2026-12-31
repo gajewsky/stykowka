@@ -27,6 +27,7 @@ class BatchCreateIn(BaseModel):
     era_hint: str = ""
     location_hint: str = ""
     people_hint: str = ""
+    batch_type: str = Field(default="album", pattern="^(album|loose)$")
     trim_margins: bool = False
     auto_orient: bool = True
     front_dpi: int = Field(default=600, ge=50, le=4800)
@@ -38,6 +39,7 @@ class BatchUpdateIn(BaseModel):
     era_hint: str | None = None
     location_hint: str | None = None
     people_hint: str | None = None
+    batch_type: str | None = Field(default=None, pattern="^(album|loose)$")
     trim_margins: bool | None = None
     auto_orient: bool | None = None
     front_dpi: int | None = Field(default=None, ge=50, le=4800)

@@ -162,7 +162,8 @@
     state.batches.forEach((b) => {
       const opt = document.createElement("option");
       opt.value = b.id;
-      opt.textContent = `${b.id} · ${b.name} (${b.photo_count})`;
+      const typeTag = b.batch_type === "loose" ? " [loose]" : "";
+      opt.textContent = `${b.id} · ${b.name}${typeTag} (${b.photo_count})`;
       if (b.id === state.activeBatchId) opt.selected = true;
       sel.appendChild(opt);
     });
@@ -187,7 +188,11 @@
       .split(/[\n,]/)
       .map((s) => s.trim())
       .filter(Boolean);
-    const metaParts = [batch.era_hint, batch.location_hint].filter(Boolean);
+    const metaParts = [
+      batch.batch_type === "loose" ? "Loose photos" : "Album",
+      batch.era_hint,
+      batch.location_hint,
+    ].filter(Boolean);
     if (!people.length && !metaParts.length && !batch.description) {
       box.classList.add("hidden");
       box.innerHTML = "";
@@ -575,6 +580,7 @@
     state.editingBatchId = batch ? batch.id : null;
     $("modal-batch-title").textContent = batch ? `Edit batch ${batch.id}` : "New batch";
     $("f-batch-name").value = batch ? batch.name : "";
+    $("f-batch-type").value = batch && batch.batch_type === "loose" ? "loose" : "album";
     $("f-batch-desc").value = batch ? batch.description : "";
     $("f-batch-people").value = batch ? (batch.people_hint || "") : "";
     $("f-batch-era").value = batch ? batch.era_hint : "";
@@ -594,6 +600,7 @@
     e.preventDefault();
     const payload = {
       name: $("f-batch-name").value.trim(),
+      batch_type: $("f-batch-type").value === "loose" ? "loose" : "album",
       description: $("f-batch-desc").value.trim(),
       people_hint: $("f-batch-people").value.trim(),
       era_hint: $("f-batch-era").value.trim(),
