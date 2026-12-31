@@ -79,6 +79,10 @@ class RedetectIn(BaseModel):
     trim_margins: bool | None = None
 
 
+class TrimSheetIn(BaseModel):
+    trim_margins: bool
+
+
 def create_app(settings: Settings | None = None) -> FastAPI:
     cfg = settings or get_settings()
     cfg.data_dir.mkdir(parents=True, exist_ok=True)
@@ -171,6 +175,13 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     def redetect_sheet(sheet_id: str, body: RedetectIn) -> dict[str, Any]:
         try:
             return engine.redetect_sheet(sheet_id, trim_margins=body.trim_margins)
+        except KeyError as exc:
+            raise HTTPException(status_code=404, detail=str(exc)) from exc
+
+    @app.post("/api/sheets/{sheet_id}/trim")
+    def trim_sheet(sheet_id: str, body: TrimSheetIn) -> dict[str, Any]:
+        try:
+            return engine.set_sheet_trim(sheet_id, trim_margins=body.trim_margins)
         except KeyError as exc:
             raise HTTPException(status_code=404, detail=str(exc)) from exc
 

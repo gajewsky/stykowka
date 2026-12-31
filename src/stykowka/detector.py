@@ -198,6 +198,21 @@ class OpenCvPhotoDetector:
             kept.append(candidate)
         return kept
 
+    def trim_region(
+        self, image: np.ndarray, region: DetectedRegion, *, lid_level: float | None = None
+    ) -> DetectedRegion:
+        """Trim white margins and ~0.4 mm paper edge from a single existing crop region."""
+        full_gray = cv2.cvtColor(image, cv2.COLOR_RGB2GRAY) if image.ndim == 3 else image
+        if lid_level is None:
+            small_g = resize_max_edge(full_gray, 600)
+            h, w = small_g.shape
+            band = max(4, int(round(min(h, w) * 0.04)))
+            border_g = np.concatenate(
+                [small_g[:band, :].ravel(), small_g[-band:, :].ravel(), small_g[:, :band].ravel(), small_g[:, -band:].ravel()]
+            )
+            lid_level = float(np.median(border_g))
+        return self._trim_margins(full_gray, region, lid_level)
+
     def _trim_margins(
         self, gray: np.ndarray, region: DetectedRegion, lid_level: float
     ) -> DetectedRegion:
@@ -283,11 +298,12 @@ class OpenCvPhotoDetector:
         sq_mean = cv2.blur(gf * gf, (3, 3))
         local_std = np.sqrt(np.maximum(0.0, sq_mean - mean * mean))
 
+        image_area = float(height * width)
         best_mask: np.ndarray | None = None
         best_level = float(np.median(border_g))
         best_bg_rgb = np.median(border_rgb, axis=0).astype(np.float32)
         best_bg_mad = 3.0
-        best_score: tuple[int, float] | None = None
+        best_score: tuple[int, int, float] | None = None
         for level in _lid_levels(border_g):
             near_mask = np.abs(border_g.astype(np.float32) - level) <= 18.0
             if int(near_mask.sum()) < 20:
@@ -297,7 +313,7 @@ class OpenCvPhotoDetector:
             bg_mad = float(np.max(mad_rgb))
 
             mask = self._flood_foreground(rgb, local_std, level, bg_rgb, bg_mad)
-            score = _region_score(self._regions(mask))
+            score = _region_score(self._regions(mask), image_area)
             if best_score is None or score > best_score:
                 best_mask = mask
                 best_level = level
@@ -908,8 +924,19 @@ def _lid_levels(border: np.ndarray) -> list[float]:
     return levels
 
 
-def _region_score(regions: list[DetectedRegion]) -> tuple[int, float]:
-    return (len(regions), sum(region.width * region.height for region in regions))
+def _region_score(regions: list[DetectedRegion], image_area: float = 0.0) -> tuple[int, int, float]:
+    has_giant_wrapper = False
+    if image_area > 0.0 and len(regions) > 1:
+        for idx, r in enumerate(regions):
+            if r.width * r.height >= 0.78 * image_area:
+                if any(
+                    overlap_fraction(r, other) >= 0.5
+                    for j, other in enumerate(regions)
+                    if j != idx
+                ):
+                    has_giant_wrapper = True
+                    break
+    return (0 if has_giant_wrapper else 1, len(regions), sum(region.width * region.height for region in regions))
 
 
 def _clear_thin_border(foreground: np.ndarray, frame: int) -> np.ndarray:

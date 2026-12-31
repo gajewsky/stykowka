@@ -508,19 +508,23 @@
     await loadSheets(state.activeBatchId, state.activeSheetId);
   }
 
-  async function redetect(trimMargins) {
+  async function setSheetTrim(trimMargins) {
     const sheet = getActiveSheet();
     if (!sheet) return;
-    showToast("Re-detecting frames…", "busy");
+    showToast(trimMargins ? "Trimming edges on current crops…" : "Restoring borders on current crops…", "busy");
     try {
-      await api(`/api/sheets/${sheet.id}/redetect`, {
+      await api(`/api/sheets/${sheet.id}/trim`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ trim_margins: trimMargins }),
+        body: JSON.stringify({ trim_margins: Boolean(trimMargins) }),
       });
       await loadBatches();
       await loadSheets(state.activeBatchId, sheet.id);
-      showToast(`Re-detected crops for ${sheet.id}`, "ok", 3500);
+      showToast(
+        trimMargins ? `Trimmed edges on ${sheet.id}` : `Restored borders on ${sheet.id}`,
+        "ok",
+        3000
+      );
     } catch (err) {
       showToast(err.message, "err");
     }
@@ -1153,8 +1157,8 @@
     const s = getActiveSheet();
     if (s) openCropEditor(s);
   });
-  $("btn-redetect-trim").addEventListener("click", () => redetect(true));
-  $("btn-redetect-keep").addEventListener("click", () => redetect(false));
+  $("btn-redetect-trim").addEventListener("click", () => setSheetTrim(true));
+  $("btn-redetect-keep").addEventListener("click", () => setSheetTrim(false));
   $("btn-delete-sheet").addEventListener("click", deleteActiveSheet);
   $("import-input").addEventListener("change", (e) => {
     const file = e.target.files && e.target.files[0];

@@ -510,12 +510,15 @@ class FactoryEngine:
         raw_rel = f"batches/{batch['slug']}/01_raw_sheets/{sheet_id}_front.jpg"
         prev_rel = f"batches/{batch['slug']}/.thumbs/{sheet_id}_front_preview.jpg"
 
-        # Overlap raw sheet save, preview save, OpenCV detection, and crop/ONNX export in one pool!
-        detector = OpenCvPhotoDetector(DetectorConfig(trim_margins=use_trim))
+        # Always detect untrimmed first, then optionally trim margins while keeping untrimmed bounds
+        # so toggling "Keep borders" later never destroys manual edits or deletions.
+        detector = OpenCvPhotoDetector(DetectorConfig(trim_margins=False))
+        trim_detector = OpenCvPhotoDetector(DetectorConfig(trim_margins=True))
         use_auto_orient = bool(batch.get("auto_orient", 1)) and self.orientator.available
         created = now_iso()
 
-        def export_region(idx: int, region: DetectedRegion) -> dict[str, Any]:
+        def export_region(idx: int, raw_region: DetectedRegion) -> dict[str, Any]:
+            region = trim_detector.trim_region(rgb, raw_region) if use_trim else raw_region
             photo_id = f"{sheet_id}_P{idx:02d}"
             crop_rel = f"batches/{batch['slug']}/02_photos/{photo_id}.jpg"
             thumb_rel = f"batches/{batch['slug']}/.thumbs/{photo_id}_thumb.jpg"
@@ -545,7 +548,7 @@ class FactoryEngine:
                 photo_meta=photo_meta,
             )
             save_preview_jpg(cropped, self.settings.data_dir / thumb_rel, max_edge=700)
-            return {
+            row: dict[str, Any] = {
                 "id": photo_id,
                 "batch_id": batch["id"],
                 "sheet_id": sheet_id,
@@ -564,6 +567,17 @@ class FactoryEngine:
                 "created_at": created,
                 "updated_at": created,
             }
+            if use_trim:
+                row.update(
+                    {
+                        "untrimmed_center_x": raw_region.center_x,
+                        "untrimmed_center_y": raw_region.center_y,
+                        "untrimmed_width": raw_region.width,
+                        "untrimmed_height": raw_region.height,
+                        "untrimmed_angle_deg": raw_region.angle_deg,
+                    }
+                )
+            return row
 
         with ThreadPoolExecutor(max_workers=6) as pool:
             f_raw = pool.submit(
@@ -779,7 +793,9 @@ class FactoryEngine:
         )
         dpi = int(sheet["front_dpi"])
         dims = measure_print(photo["width"], photo["height"], dpi, photo["quarter_turns"])
-        photo_meta = self._photo_meta(batch, sheet["id"], photo["id"], dims, side="front")
+        photo_meta = self._photo_meta(
+            batch, sheet["id"], photo["id"], dims, side="front", margins_trimmed=bool(sheet.get("trim_margins"))
+        )
         save_jpg_444(
             cropped,
             self.settings.data_dir / photo["crop_path"],
@@ -809,6 +825,7 @@ class FactoryEngine:
             raise KeyError(f"Photo {photo_id} not found")
 
         geom_changed = any(v is not None for v in (center_x, center_y, width, height, angle_deg, quarter_turns))
+        box_edited = any(v is not None for v in (center_x, center_y, width, height, angle_deg))
         ctx_changed = any(v is not None for v in (note, people_hint, date_hint, location_hint))
 
         updated = photo
@@ -830,6 +847,7 @@ class FactoryEngine:
                 print_width_mm=dims.width_mm,
                 print_height_mm=dims.height_mm,
                 print_format=dims.print_format,
+                clear_untrimmed=box_edited,
             )
             assert res is not None
             updated = res
@@ -914,6 +932,111 @@ class FactoryEngine:
             if batch:
                 self.write_batch_yaml(batch)
 
+    def set_sheet_trim(self, sheet_id: str, *, trim_margins: bool) -> dict[str, Any]:
+        """Toggle edge trimming on the sheet's CURRENT crops without wiping manual edits or deletions."""
+        sheet = self.db.get_sheet(sheet_id)
+        if sheet is None:
+            raise KeyError(f"Sheet {sheet_id} not found")
+        batch = self.db.get_batch(sheet["batch_id"])
+        assert batch is not None
+        photos = self.db.list_photos_for_sheet(sheet_id)
+        if not photos:
+            self.db.update_sheet_trim(sheet_id, trim_margins=trim_margins)
+            return self.get_sheet_detail(sheet_id)
+
+        # Legacy fallback: if turning trim OFF on a sheet that was originally scanned with trim=1
+        # before untrimmed_* tracking existed, fall back to clean redetect only if no photo has saved bounds.
+        if not trim_margins and bool(sheet.get("trim_margins")) and not any(
+            p.get("untrimmed_width") is not None for p in photos
+        ):
+            return self.redetect_sheet(sheet_id, trim_margins=False)
+
+        rgb = load_rgb(self.settings.data_dir / sheet["front_path"])
+        dpi = int(sheet["front_dpi"])
+        trim_detector = OpenCvPhotoDetector(DetectorConfig(trim_margins=True))
+
+        def work(photo: dict[str, Any]) -> None:
+            if trim_margins:
+                if photo.get("untrimmed_width") is not None:
+                    base = DetectedRegion(
+                        center_x=float(photo["untrimmed_center_x"]),
+                        center_y=float(photo["untrimmed_center_y"]),
+                        width=float(photo["untrimmed_width"]),
+                        height=float(photo["untrimmed_height"]),
+                        angle_deg=float(photo["untrimmed_angle_deg"]),
+                    )
+                else:
+                    base = DetectedRegion(
+                        center_x=float(photo["center_x"]),
+                        center_y=float(photo["center_y"]),
+                        width=float(photo["width"]),
+                        height=float(photo["height"]),
+                        angle_deg=float(photo["angle_deg"]),
+                    )
+                target = trim_detector.trim_region(rgb, base)
+                dims = measure_print(target.width, target.height, dpi, int(photo["quarter_turns"]))
+                updated = self.db.update_photo_geometry(
+                    photo["id"],
+                    center_x=target.center_x,
+                    center_y=target.center_y,
+                    width=target.width,
+                    height=target.height,
+                    angle_deg=target.angle_deg,
+                    quarter_turns=int(photo["quarter_turns"]),
+                    print_width_mm=dims.width_mm,
+                    print_height_mm=dims.height_mm,
+                    print_format=dims.print_format,
+                    untrimmed=(base.center_x, base.center_y, base.width, base.height, base.angle_deg),
+                )
+            else:
+                if photo.get("untrimmed_width") is None:
+                    return
+                restored_cx = float(photo["untrimmed_center_x"])
+                restored_cy = float(photo["untrimmed_center_y"])
+                restored_w = float(photo["untrimmed_width"])
+                restored_h = float(photo["untrimmed_height"])
+                restored_ang = float(photo["untrimmed_angle_deg"])
+                dims = measure_print(restored_w, restored_h, dpi, int(photo["quarter_turns"]))
+                updated = self.db.update_photo_geometry(
+                    photo["id"],
+                    center_x=restored_cx,
+                    center_y=restored_cy,
+                    width=restored_w,
+                    height=restored_h,
+                    angle_deg=restored_ang,
+                    quarter_turns=int(photo["quarter_turns"]),
+                    print_width_mm=dims.width_mm,
+                    print_height_mm=dims.height_mm,
+                    print_format=dims.print_format,
+                    clear_untrimmed=True,
+                )
+            assert updated is not None
+            cropped = upright_crop(
+                rgb,
+                updated["center_x"],
+                updated["center_y"],
+                updated["width"],
+                updated["height"],
+                updated["angle_deg"],
+                updated["quarter_turns"],
+            )
+            photo_meta = self._photo_meta(
+                batch, sheet_id, updated["id"], dims, side="front", margins_trimmed=trim_margins
+            )
+            save_jpg_444(
+                cropped,
+                self.settings.data_dir / updated["crop_path"],
+                quality=self.settings.crop_jpeg_quality,
+                dpi=dpi,
+                photo_meta=photo_meta,
+            )
+            save_preview_jpg(cropped, self.settings.data_dir / updated["thumb_path"], max_edge=700)
+
+        with ThreadPoolExecutor(max_workers=min(6, len(photos))) as pool:
+            list(pool.map(work, photos))
+        self.db.update_sheet_trim(sheet_id, trim_margins=trim_margins)
+        return self.get_sheet_detail(sheet_id)
+
     def redetect_sheet(self, sheet_id: str, *, trim_margins: bool | None = None) -> dict[str, Any]:
         sheet = self.db.get_sheet(sheet_id)
         if sheet is None:
@@ -935,13 +1058,15 @@ class FactoryEngine:
 
         self.db.update_sheet_trim(sheet_id, trim_margins=use_trim)
         rgb = load_rgb(self.settings.data_dir / sheet["front_path"])
-        detector = OpenCvPhotoDetector(DetectorConfig(trim_margins=use_trim))
-        regions = detector.detect(rgb)
+        detector = OpenCvPhotoDetector(DetectorConfig(trim_margins=False))
+        trim_detector = OpenCvPhotoDetector(DetectorConfig(trim_margins=True))
+        raw_regions = detector.detect(rgb)
         created = now_iso()
 
         use_auto_orient = bool(batch.get("auto_orient", 1)) and self.orientator.available
 
-        for idx, region in enumerate(regions, start=1):
+        for idx, raw_region in enumerate(raw_regions, start=1):
+            region = trim_detector.trim_region(rgb, raw_region) if use_trim else raw_region
             photo_id = f"{sheet_id}_P{idx:02d}"
             crop_rel = f"batches/{batch['slug']}/02_photos/{photo_id}.jpg"
             thumb_rel = f"batches/{batch['slug']}/.thumbs/{photo_id}_thumb.jpg"
@@ -972,31 +1097,40 @@ class FactoryEngine:
             )
             save_preview_jpg(cropped, self.settings.data_dir / thumb_rel, max_edge=700)
             prev_ctx = saved_ctx.get(idx, {})
-            self.db.insert_photo(
-                {
-                    "id": photo_id,
-                    "batch_id": batch["id"],
-                    "sheet_id": sheet_id,
-                    "position": idx,
-                    "center_x": region.center_x,
-                    "center_y": region.center_y,
-                    "width": region.width,
-                    "height": region.height,
-                    "angle_deg": region.angle_deg,
-                    "quarter_turns": quarter_turns,
-                    "print_width_mm": dims.width_mm,
-                    "print_height_mm": dims.height_mm,
-                    "print_format": dims.print_format,
-                    "crop_path": crop_rel,
-                    "thumb_path": thumb_rel,
-                    "note": prev_ctx.get("note", ""),
-                    "people_hint": prev_ctx.get("people_hint", ""),
-                    "date_hint": prev_ctx.get("date_hint", ""),
-                    "location_hint": prev_ctx.get("location_hint", ""),
-                    "created_at": created,
-                    "updated_at": created,
-                }
-            )
+            row: dict[str, Any] = {
+                "id": photo_id,
+                "batch_id": batch["id"],
+                "sheet_id": sheet_id,
+                "position": idx,
+                "center_x": region.center_x,
+                "center_y": region.center_y,
+                "width": region.width,
+                "height": region.height,
+                "angle_deg": region.angle_deg,
+                "quarter_turns": quarter_turns,
+                "print_width_mm": dims.width_mm,
+                "print_height_mm": dims.height_mm,
+                "print_format": dims.print_format,
+                "crop_path": crop_rel,
+                "thumb_path": thumb_rel,
+                "note": prev_ctx.get("note", ""),
+                "people_hint": prev_ctx.get("people_hint", ""),
+                "date_hint": prev_ctx.get("date_hint", ""),
+                "location_hint": prev_ctx.get("location_hint", ""),
+                "created_at": created,
+                "updated_at": created,
+            }
+            if use_trim:
+                row.update(
+                    {
+                        "untrimmed_center_x": raw_region.center_x,
+                        "untrimmed_center_y": raw_region.center_y,
+                        "untrimmed_width": raw_region.width,
+                        "untrimmed_height": raw_region.height,
+                        "untrimmed_angle_deg": raw_region.angle_deg,
+                    }
+                )
+            self.db.insert_photo(row)
         self.write_batch_yaml(batch)
         return self.get_sheet_detail(sheet_id)
 

@@ -74,6 +74,11 @@ CREATE TABLE IF NOT EXISTS photos (
     people_hint TEXT NOT NULL DEFAULT '',
     date_hint TEXT NOT NULL DEFAULT '',
     location_hint TEXT NOT NULL DEFAULT '',
+    untrimmed_center_x REAL,
+    untrimmed_center_y REAL,
+    untrimmed_width REAL,
+    untrimmed_height REAL,
+    untrimmed_angle_deg REAL,
     created_at TEXT NOT NULL,
     updated_at TEXT NOT NULL
 );
@@ -138,6 +143,15 @@ class FactoryDB:
                 conn.execute("ALTER TABLE photos ADD COLUMN date_hint TEXT NOT NULL DEFAULT ''")
             if "location_hint" not in pcols:
                 conn.execute("ALTER TABLE photos ADD COLUMN location_hint TEXT NOT NULL DEFAULT ''")
+            for ucol in (
+                "untrimmed_center_x",
+                "untrimmed_center_y",
+                "untrimmed_width",
+                "untrimmed_height",
+                "untrimmed_angle_deg",
+            ):
+                if ucol not in pcols:
+                    conn.execute(f"ALTER TABLE photos ADD COLUMN {ucol} REAL")
             scols = {row["name"] for row in conn.execute("PRAGMA table_info(sheets)").fetchall()}
             if "trim_margins" not in scols:
                 conn.execute("ALTER TABLE sheets ADD COLUMN trim_margins INTEGER NOT NULL DEFAULT 0")
@@ -355,8 +369,9 @@ class FactoryDB:
                     print_width_mm, print_height_mm, print_format,
                     crop_path, thumb_path,
                     note, people_hint, date_hint, location_hint,
+                    untrimmed_center_x, untrimmed_center_y, untrimmed_width, untrimmed_height, untrimmed_angle_deg,
                     created_at, updated_at
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 """,
                 (
                     photo["id"],
@@ -378,6 +393,11 @@ class FactoryDB:
                     photo.get("people_hint", ""),
                     photo.get("date_hint", ""),
                     photo.get("location_hint", ""),
+                    photo.get("untrimmed_center_x"),
+                    photo.get("untrimmed_center_y"),
+                    photo.get("untrimmed_width"),
+                    photo.get("untrimmed_height"),
+                    photo.get("untrimmed_angle_deg"),
                     photo["created_at"],
                     photo["updated_at"],
                 ),
@@ -425,33 +445,98 @@ class FactoryDB:
         print_width_mm: float | None = None,
         print_height_mm: float | None = None,
         print_format: str | None = None,
+        clear_untrimmed: bool = False,
+        untrimmed: tuple[float, float, float, float, float] | None = None,
     ) -> dict[str, Any] | None:
         with self.connect() as conn:
-            conn.execute(
-                """
-                UPDATE photos
-                SET center_x = ?, center_y = ?, width = ?, height = ?,
-                    angle_deg = ?, quarter_turns = ?,
-                    print_width_mm = COALESCE(?, print_width_mm),
-                    print_height_mm = COALESCE(?, print_height_mm),
-                    print_format = COALESCE(?, print_format),
-                    updated_at = ?
-                WHERE id = ?
-                """,
-                (
-                    center_x,
-                    center_y,
-                    width,
-                    height,
-                    angle_deg,
-                    quarter_turns % 4,
-                    print_width_mm,
-                    print_height_mm,
-                    print_format,
-                    now_iso(),
-                    photo_id,
-                ),
-            )
+            if untrimmed is not None:
+                ucx, ucy, uw, uh, uang = untrimmed
+                conn.execute(
+                    """
+                    UPDATE photos
+                    SET center_x = ?, center_y = ?, width = ?, height = ?,
+                        angle_deg = ?, quarter_turns = ?,
+                        print_width_mm = COALESCE(?, print_width_mm),
+                        print_height_mm = COALESCE(?, print_height_mm),
+                        print_format = COALESCE(?, print_format),
+                        untrimmed_center_x = ?, untrimmed_center_y = ?,
+                        untrimmed_width = ?, untrimmed_height = ?, untrimmed_angle_deg = ?,
+                        updated_at = ?
+                    WHERE id = ?
+                    """,
+                    (
+                        center_x,
+                        center_y,
+                        width,
+                        height,
+                        angle_deg,
+                        quarter_turns % 4,
+                        print_width_mm,
+                        print_height_mm,
+                        print_format,
+                        ucx,
+                        ucy,
+                        uw,
+                        uh,
+                        uang,
+                        now_iso(),
+                        photo_id,
+                    ),
+                )
+            elif clear_untrimmed:
+                conn.execute(
+                    """
+                    UPDATE photos
+                    SET center_x = ?, center_y = ?, width = ?, height = ?,
+                        angle_deg = ?, quarter_turns = ?,
+                        print_width_mm = COALESCE(?, print_width_mm),
+                        print_height_mm = COALESCE(?, print_height_mm),
+                        print_format = COALESCE(?, print_format),
+                        untrimmed_center_x = NULL, untrimmed_center_y = NULL,
+                        untrimmed_width = NULL, untrimmed_height = NULL, untrimmed_angle_deg = NULL,
+                        updated_at = ?
+                    WHERE id = ?
+                    """,
+                    (
+                        center_x,
+                        center_y,
+                        width,
+                        height,
+                        angle_deg,
+                        quarter_turns % 4,
+                        print_width_mm,
+                        print_height_mm,
+                        print_format,
+                        now_iso(),
+                        photo_id,
+                    ),
+                )
+            else:
+                conn.execute(
+                    """
+                    UPDATE photos
+                    SET center_x = ?, center_y = ?, width = ?, height = ?,
+                        angle_deg = ?, quarter_turns = ?,
+                        print_width_mm = COALESCE(?, print_width_mm),
+                        print_height_mm = COALESCE(?, print_height_mm),
+                        print_format = COALESCE(?, print_format),
+                        updated_at = ?
+                    WHERE id = ?
+                    """,
+                    (
+                        center_x,
+                        center_y,
+                        width,
+                        height,
+                        angle_deg,
+                        quarter_turns % 4,
+                        print_width_mm,
+                        print_height_mm,
+                        print_format,
+                        now_iso(),
+                        photo_id,
+                    ),
+                )
         return self.get_photo(photo_id)
 
     def update_photo_context(
